@@ -95,6 +95,9 @@ tests-c: test-json-c-get-a test-json-update test-json-filter test-json-filter-ex
 	./test-json-long-deep-keys
 	./test-json-repro-filter-walker 2>/dev/null
 
+cbd-tests:
+	$(CC) $(CFLAGS) tests/cbd/cbd-cp.c -o cbd-cp -I./ $(JSON_C_CFLAGS) $(JSON_C_LDFLAGS)
+
 csonpath: cli/csonpath_cli.c csonpath_json-c.h csonpath.h csonpath_do.h
 	$(CC) cli/csonpath_cli.c $(EXTRA_FILES) $(JSON_C_CFLAGS) $(CFLAGS) -I./ -o csonpath $(JSON_C_LDFLAGS) $(LDFLAGS)
 
