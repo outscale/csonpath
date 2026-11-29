@@ -1178,7 +1178,12 @@ CSONPATH_STATINLINE void CSONPATH_FUNC(csonpath_destroy)(struct csonpath *cjp)
     free(cjp);
 }
 
-CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char path[static 1], int flag) {
+CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *path, int flag) {
+    if (!path) {
+	fprintf(stderr, "compile error: path argument is NULL\n");
+	return NULL;
+    }
+
     /*
      * max inst is use so we know, we will never overflow.
      */
@@ -1209,7 +1214,7 @@ CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char p
     return ret;
 }
 
-CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new)(const char path[static 1]) {
+CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new)(const char *path) {
     return CSONPATH_FUNC(csonpath_new_ex)(path, 0);
 }
 
