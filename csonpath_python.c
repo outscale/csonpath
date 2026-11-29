@@ -260,6 +260,7 @@ static PyObject *csonpath_python_at(PyObject *obj, int at) {
 
 #include "csonpath.h"
 #include "csonpath_my_fuzzing.h"
+#include "csonpath_better_deal.h"
 
 typedef struct {
     PyObject_HEAD
@@ -270,6 +271,11 @@ typedef struct {
     PyObject_HEAD
     struct csonpath_fuzzer *fuzzer;
 } PyCsonPathFuzzerObject;
+
+typedef struct {
+    PyObject_HEAD
+    struct cbd cbd;
+} PyBetterDealObject;
 
 static int csonpath_python_set_extra_roots(struct csonpath *cp, PyObject *extra_objs)
 {
@@ -313,8 +319,8 @@ static PyObject *PyCsonPath_new(PyTypeObject *subtype, PyObject* args,
 
 	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|pp", kwlist,
 					 &s, &return_empty_array, &jq_like)) {
-		goto error;
-					 }
+	    goto error;
+	}
 
 	int flags = CSONPATH_NO_DETROY;
 	if (return_empty_array)
@@ -336,7 +342,7 @@ static PyObject *PyCsonPath_new(PyTypeObject *subtype, PyObject* args,
 	return (PyObject *)self;
 
 	error:
-		Py_DECREF(self);
+	Py_DECREF(self);
 	return py_ret;
 }
 
@@ -567,6 +573,75 @@ static PyObject *PyCsonPath_set_path(PyCsonPathObject *self, PyObject* args) {
     return Py_True;
 }
 
+static void PyBetterDeal_dealloc(PyBetterDealObject *self)
+{
+    Py_XDECREF(self->cbd.udata);
+    cbd_destroy(&self->cbd);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static PyObject *PyBetterDeal_new(PyTypeObject *subtype, PyObject* args,
+				 PyObject* kwargs)
+{
+    PyBetterDealObject *self = (PyBetterDealObject *)subtype->tp_alloc(subtype, 0);
+    PyObject *l;
+    if (!self) {
+	BAD_ARG();
+    }
+
+    if (!PyArg_ParseTuple(args,  "O!", &PyList_Type, &l)) {
+	Py_DECREF(self);
+	BAD_ARG();
+    }
+    if (cbd_compile(&self->cbd, l) < 0) {
+	Py_DECREF(self);
+	return NULL;
+    }
+    return (PyObject *)self;
+}
+
+static int pycbd_trampoline(struct cbd *cbd,
+			   CSONPATH_JSON line,
+			   CSONPATH_JSON in, CSONPATH_JSON out,
+			   CSONPATH_JSON extra_roots)
+{
+    PyObject *r = PyObject_CallFunctionObjArgs(cbd->udata, line, in, out, extra_roots, NULL);
+    if (!r)
+	return -1;               /* exception laissée posée */
+    Py_DECREF(r);
+    return 0;
+}
+
+static PyObject *pycbd_set_callback(PyBetterDealObject *self, PyObject *cb)
+{
+    PyObject *old;
+
+    if (!PyCallable_Check(cb)) {
+	PyErr_SetString(PyExc_TypeError, "set_callback() expects a callable");
+	return NULL;
+    }
+    Py_XINCREF(cb);
+    old = self->cbd.udata;
+    self->cbd.udata = cb;
+    self->cbd.unknow_callback = pycbd_trampoline;
+    Py_XDECREF(old);
+    return Py_None;
+}
+
+static PyObject *pycbd_run(PyBetterDealObject *self, PyObject* args, PyObject* kwargs)
+{
+    // struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots
+    PyObject *in, *out = Py_None;
+    PyObject *extra_objs = Py_None;
+    static char *kwlist[] = {"in", "out", "extra_objs", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
+				     &in, &out, &extra_objs))
+        BAD_ARG();
+    cbd_run_(&self->cbd, in, out, extra_objs);
+    return Py_None;
+}
+
 static PyMethodDef csonpath_fuzzer_py_method[] = {
     {"step", (PyCFunction)PyCsonPathFuzzer_step, METH_VARARGS, "apply one fuzz step"},
     {NULL, NULL, 0, NULL}
@@ -580,6 +655,23 @@ static PyTypeObject PyCsonPathFuzzerType = {
     .tp_flags = Py_TPFLAGS_DEFAULT,
     .tp_methods = csonpath_fuzzer_py_method,
     .tp_new = PyCsonPathFuzzer_new
+};
+
+static PyMethodDef better_deal_py_method[] = {
+  {"run", (PyCFunction)pycbd_run, METH_VARARGS | METH_KEYWORDS, "run cbd, run"},
+  {"set_callback", (PyCFunction)pycbd_set_callback, METH_O,
+   "set an unknow instruction callback"},
+  {}
+};
+
+static PyTypeObject PyBetterDealType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "csonpath.BetterDeal",
+    .tp_basicsize = sizeof(PyBetterDealObject),
+    .tp_dealloc = (destructor)PyBetterDeal_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_methods = better_deal_py_method,
+    .tp_new = PyBetterDeal_new
 };
 
 static PyMethodDef csonpath_py_method[] = {
@@ -618,12 +710,15 @@ PyMODINIT_FUNC PyInit_csonpath(void) {
     return NULL;
   if (PyType_Ready(&PyCsonPathFuzzerType) < 0)
     return NULL;
+  if (PyType_Ready(&PyBetterDealType) < 0)
+    return NULL;
 
   m = PyModule_Create(&csonpath_py_mod);
   if (!m) return NULL;
 
   PyModule_AddObject(m, "CsonPath", (PyObject *)&PyCsonPathType);
   PyModule_AddObject(m, "Fuzzer", (PyObject *)&PyCsonPathFuzzerType);
+  PyModule_AddObject(m, "BetterDeal", (PyObject *)&PyBetterDealType);
 
   PyModule_AddIntConstant(m, "MODIFY_STR", CSONPATH_FUZZER_MODIFY_STR);
   PyModule_AddIntConstant(m, "MODIFY_CNT_TYPE", CSONPATH_FUZZER_MODIFY_CNT_TYPE);
