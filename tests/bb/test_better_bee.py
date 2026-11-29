@@ -37,10 +37,10 @@ def test_cp_and_fallback() -> None:
 
     calls: list[str] = []
 
-    def fallback(line, json_in, json_out, extra_roots) -> None:
-        calls.append(line[0])
-        assert line[0] == "set"
-        csonpath.CsonPath(line[1]).update_or_create(json_out, line[2])
+def fallback(line, json_in, json_out, extra_roots) -> None:
+    calls.append(line[0])
+    assert line[0] == "set"
+    csonpath.CsonPath(line[1]).update_or_create(json_out, line[2])
 
     bb.set_callback(fallback)
 
@@ -60,7 +60,23 @@ def test_cp_and_fallback() -> None:
     assert json_in == {"user": {"name": "alice", "age": 30}}
 
 
-if __name__ == "__main__":
-    test_cp_only()
-    test_cp_and_fallback()
-    print("OK")
+def test_cp_array_src() -> None:
+    bb = BetterBee([["cp", ["$.a", "$.b"], "$.dest"]])
+
+    # premier chemin qui matche gagne
+    first = {"a": 1, "b": 2}
+    bb.run(first)
+    assert first["dest"] == 1
+
+    # premier absent -> le suivant, sur le même programme
+    second = {"b": 2}
+    bb.run(second)
+    assert second["dest"] == 2
+
+
+def test_cp_array_src_missing() -> None:
+    bb = BetterBee([["cp", ["$.a", "$.b"], "$.dest"]])
+    data: dict = {}
+    bb.run(data)
+    assert "dest" not in data
+
