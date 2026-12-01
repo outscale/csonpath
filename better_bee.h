@@ -256,7 +256,8 @@ static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in,
 			if (ist->foreach.path_to_count) {
 				CSONPATH_JSON to_cnt =
 					csonpath_find_first(ist->foreach.path_to_count, out);
-				start = CSONPATH_ARRAY_LENGTH(to_cnt);
+				if (to_cnt != CSONPATH_NULL && CSONPATH_IS_ARRAY(to_cnt))
+					start = CSONPATH_ARRAY_LENGTH(to_cnt);
 			}
 			if (!CSONPATH_IS_NULL(extra_roots)) {
 				ist->foreach.src->extra_roots = CSONPATH_NULL;
