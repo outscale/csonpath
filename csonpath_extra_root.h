@@ -6,6 +6,14 @@
 #endif
 
 /*
+ * Backends with an exception mechanism override this to signal that the
+ * csonpath call failed even when it returned a "not found" value.
+ */
+#ifndef CSONPATH_EXCEPTION_OCCURRED
+# define CSONPATH_EXCEPTION_OCCURRED() 0
+#endif
+
+/*
  * Thin wrappers around the csonpath entry points that resolve $1/$2.
  *
  * Each wrapper binds `extra_roots` on the compiled path for the duration of
@@ -28,35 +36,35 @@ CSONPATH_STATINLINE ret_type name params				\
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_find_first, CSONPATH_JSON,
-	(struct csonpath *p, CSONPATH_JSON in, CSONPATH_JSON extra_roots),
+	(struct csonpath p[static 1], CSONPATH_JSON in, CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_find_first)(p, in))
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_find_all, CSONPATH_FIND_ALL_RET,
-	(struct csonpath *p, CSONPATH_JSON in, CSONPATH_JSON extra_roots),
+	(struct csonpath p[static 1], CSONPATH_JSON in, CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_find_all)(p, in))
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_remove, int,
-	(struct csonpath *p, CSONPATH_JSON in, CSONPATH_JSON extra_roots),
+	(struct csonpath p[static 1], CSONPATH_JSON in, CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_remove)(p, in))
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_update_or_create, int,
-	(struct csonpath *p, CSONPATH_JSON doc, CSONPATH_JSON value,
+	(struct csonpath p[static 1], CSONPATH_JSON doc, CSONPATH_JSON value,
 	 CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_update_or_create)(p, doc, value))
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_callback, int,
-	(struct csonpath *p, CSONPATH_JSON in,
+	(struct csonpath p[static 1], CSONPATH_JSON in,
 	 CSONPATH_CALLBACK callback, CSONPATH_CALLBACK_DATA udata,
 	 CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_callback)(p, in, callback, udata))
 
 CSONPATH_EXTRA_ROOTS_WRAPPER(
 	csp_update_or_create_callback, int,
-	(struct csonpath *p, CSONPATH_JSON doc,
+	(struct csonpath p[static 1], CSONPATH_JSON doc,
 	 CSONPATH_CALLBACK callback, CSONPATH_CALLBACK_DATA udata,
 	 CSONPATH_JSON extra_roots),
 	CSONPATH_FUNC(csonpath_update_or_create_callback)(p, doc, callback, udata))

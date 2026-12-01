@@ -1141,6 +1141,16 @@ static const char *csonpath_skipp_union_jmp(const char *walker)
 #define CSONPATH_EXCEPTION(args...) CSONPATH_GETTER_ERR(args)
 #endif
 
+/* Scope cleanup for an owned CSONPATH_JSON.  CSONPATH_FUNC keeps a prefixed
+ * and an unprefixed backend from clashing when both are included in one TU. */
+CSONPATH_STATINLINE void CSONPATH_FUNC(csonpath_auto_free)(CSONPATH_JSON *p)
+{
+	CSONPATH_REMOVE(*p);
+}
+
+#undef CSONPATH_AUTO
+#define CSONPATH_AUTO __attribute__((cleanup(CSONPATH_FUNC(csonpath_auto_free))))
+
 /* After CSONPATH_APPEND_AT() created a fresh node inside the walk context,
  * re-establish ctx on the node that is actually reachable from the tree.
  * Refcounted backends keep the very same allocation alive (their REMOVE is a

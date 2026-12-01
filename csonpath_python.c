@@ -72,6 +72,9 @@
     PyErr_Format(PyExc_ValueError, ARGS);	\
     return -1;
 
+/* csonpathBetterDeal: surface Python exceptions set by csonpath calls. */
+#define CSONPATH_EXCEPTION_OCCURRED() PyErr_Occurred()
+
 #define CSONPATH_CALLBACK PyObject *
 
 #define CSONPATH_CALLBACK_DATA PyObject *
@@ -580,6 +583,24 @@ static void PyBetterDeal_dealloc(PyBetterDealObject *self)
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
+static void pycbd_raise(struct cbd cbd[static 1])
+{
+    if (PyErr_Occurred())
+	return;
+    switch (cbd->err) {
+    case CBD_ENOMEM:
+	PyErr_NoMemory();
+	break;
+    case CBD_ERULES:
+    case CBD_EPATH:
+	PyErr_Format(PyExc_ValueError, "%s", cbd_error(cbd));
+	break;
+    default:
+	PyErr_Format(PyExc_RuntimeError, "%s", cbd_error(cbd));
+	break;
+    }
+}
+
 static PyObject *PyBetterDeal_new(PyTypeObject *subtype, PyObject* args,
 				 PyObject* kwargs)
 {
@@ -594,13 +615,14 @@ static PyObject *PyBetterDeal_new(PyTypeObject *subtype, PyObject* args,
 	BAD_ARG();
     }
     if (cbd_compile(&self->cbd, l) < 0) {
+	pycbd_raise(&self->cbd);
 	Py_DECREF(self);
 	return NULL;
     }
     return (PyObject *)self;
 }
 
-static int pycbd_trampoline(struct cbd *cbd,
+static int pycbd_trampoline(struct cbd cbd[static 1],
 			   CSONPATH_JSON line,
 			   CSONPATH_JSON in, CSONPATH_JSON out,
 			   CSONPATH_JSON extra_roots)
@@ -625,12 +647,12 @@ static PyObject *pycbd_set_callback(PyBetterDealObject *self, PyObject *cb)
     self->cbd.udata = cb;
     self->cbd.unknow_callback = pycbd_trampoline;
     Py_XDECREF(old);
-    return Py_None;
+    Py_RETURN_NONE;
 }
 
 static PyObject *pycbd_run(PyBetterDealObject *self, PyObject* args, PyObject* kwargs)
 {
-    // struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots
+    /* wraps cbd_run(cbd, in, out, extra_roots) */
     PyObject *in, *out = Py_None;
     PyObject *extra_objs = Py_None;
     static char *kwlist[] = {"in", "out", "extra_objs", NULL};
@@ -639,11 +661,12 @@ static PyObject *pycbd_run(PyBetterDealObject *self, PyObject* args, PyObject* k
 				     &in, &out, &extra_objs))
         BAD_ARG();
     if (cbd_run(&self->cbd, in, out, extra_objs) < 0) {
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_RuntimeError, "cbd run failed");
-        return NULL;
+	pycbd_raise(&self->cbd);
+	return NULL;
     }
-    return Py_None;
+    if (PyErr_Occurred())
+	return NULL;
+    Py_RETURN_NONE;
 }
 
 static PyMethodDef csonpath_fuzzer_py_method[] = {
