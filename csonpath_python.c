@@ -72,6 +72,9 @@
     PyErr_Format(PyExc_ValueError, ARGS);	\
     return -1;
 
+/* BetterBee: surface Python exceptions set by csonpath calls. */
+#define CSONPATH_EXCEPTION_OCCURRED() PyErr_Occurred()
+
 #define CSONPATH_CALLBACK PyObject *
 
 #define CSONPATH_CALLBACK_DATA PyObject *
@@ -580,6 +583,24 @@ static void PyBetterBee_dealloc(PyBetterBeeObject *self)
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
+static void pybb_raise(struct better_bee bb[static 1])
+{
+    if (PyErr_Occurred())
+	return;
+    switch (bb->err) {
+    case BB_ENOMEM:
+	PyErr_NoMemory();
+	break;
+    case BB_ERULES:
+    case BB_EPATH:
+	PyErr_Format(PyExc_ValueError, "%s", bb_error(bb));
+	break;
+    default:
+	PyErr_Format(PyExc_RuntimeError, "%s", bb_error(bb));
+	break;
+    }
+}
+
 static PyObject *PyBetterBee_new(PyTypeObject *subtype, PyObject* args,
 				 PyObject* kwargs)
 {
@@ -594,13 +615,14 @@ static PyObject *PyBetterBee_new(PyTypeObject *subtype, PyObject* args,
 	BAD_ARG();
     }
     if (bb_compile(&self->bb, l) < 0) {
+	pybb_raise(&self->bb);
 	Py_DECREF(self);
 	return NULL;
     }
     return (PyObject *)self;
 }
 
-static int pybb_trampoline(struct better_bee *bb,
+static int pybb_trampoline(struct better_bee bb[static 1],
 			   CSONPATH_JSON line,
 			   CSONPATH_JSON in, CSONPATH_JSON out,
 			   CSONPATH_JSON extra_roots)
@@ -625,12 +647,12 @@ static PyObject *pybb_set_callback(PyBetterBeeObject *self, PyObject *cb)
     self->bb.udata = cb;
     self->bb.unknow_callback = pybb_trampoline;
     Py_XDECREF(old);
-    return Py_None;
+    Py_RETURN_NONE;
 }
 
 static PyObject *pybb_run(PyBetterBeeObject *self, PyObject* args, PyObject* kwargs)
 {
-    // struct better_bee *bb, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots
+    /* wraps bb_run(bb, in, out, extra_roots) */
     PyObject *in, *out = Py_None;
     PyObject *extra_objs = Py_None;
     static char *kwlist[] = {"in", "out", "extra_objs", NULL};
@@ -639,11 +661,12 @@ static PyObject *pybb_run(PyBetterBeeObject *self, PyObject* args, PyObject* kwa
 				     &in, &out, &extra_objs))
         BAD_ARG();
     if (bb_run(&self->bb, in, out, extra_objs) < 0) {
-        if (!PyErr_Occurred())
-            PyErr_SetString(PyExc_RuntimeError, "better-bee run failed");
-        return NULL;
+	pybb_raise(&self->bb);
+	return NULL;
     }
-    return Py_None;
+    if (PyErr_Occurred())
+	return NULL;
+    Py_RETURN_NONE;
 }
 
 static PyMethodDef csonpath_fuzzer_py_method[] = {

@@ -32,13 +32,7 @@
 
 #define HAS_FLAG(opts, f) (((opts)->flags & (f)) != 0)
 
-#define AUTOFREE_JSON       __attribute__((cleanup(autofree_json)))
 #define AUTOFREE_CSONPATH   __attribute__((cleanup(autofree_csonpath)))
-
-static inline void autofree_json(struct json_object **p)
-{
-    json_object_put(*p);
-}
 
 static inline void autofree_csonpath(struct csonpath **p)
 {
@@ -271,7 +265,7 @@ parse_value(const char *text, int raw)
 static int
 cmd_set(const struct opts *opts, struct csonpath *p)
 {
-    AUTOFREE_JSON struct json_object *val = parse_value(opts->value, HAS_FLAG(opts, FLAG_RAW));
+    CSONPATH_AUTO struct json_object *val = parse_value(opts->value, HAS_FLAG(opts, FLAG_RAW));
     csonpath_update_or_create(p, opts->root, val);
     if (!HAS_FLAG(opts, FLAG_QUIET))
         serialize_and_write(opts, opts->root);
