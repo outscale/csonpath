@@ -125,3 +125,24 @@ def test_callback_exception_propagates() -> None:
     bb.set_callback(cb)
     with pytest.raises(ValueError, match="Unknown action"):
         bb.run({"a": 1})
+
+
+def test_extra_roots_cleared_between_runs() -> None:
+    bb = BetterBee(
+        [
+            [
+                "foreach-ref",
+                "$.nodes[*]",
+                [["cp", "$2.labels", "$.rels[$1].labels"]],
+                "$.rels",
+            ]
+        ]
+    )
+
+    first = {"nodes": [{"labels": {"name": "a"}}]}
+    bb.run(first)
+    assert first["rels"] == [{"labels": {"name": "a"}}]
+
+    second = {"nodes": [{"labels": {"name": "b"}}]}
+    bb.run(second)
+    assert second["rels"] == [{"labels": {"name": "b"}}]

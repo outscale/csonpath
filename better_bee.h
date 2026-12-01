@@ -1,3 +1,5 @@
+#include "csonpath_extra_root.h"
+
 enum {
 	BB_BROKEN,
 	BB_CP,
@@ -221,23 +223,12 @@ static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in,
 				cp_src = ist->cp.src;
 			}
 				
-			if (extra_roots) {
-				cp_src->extra_roots = extra_roots;
-				ist->cp.dst->extra_roots = extra_roots;
-			}
-			r = csonpath_find_first(cp_src, in);
+			r = csp_find_first(cp_src, in, extra_roots);
 			if (!CSONPATH_IS_NULL(r))
-				csonpath_update_or_create(ist->cp.dst, out, r);
-			else if (ist->f & BB_FLAG_MULT_SRCS) {
-				cp_src->extra_roots = CSONPATH_NULL;
-				ist->cp.dst->extra_roots = CSONPATH_NULL;
+				csp_update_or_create(ist->cp.dst, out, r,
+						     extra_roots);
+			else if (ist->f & BB_FLAG_MULT_SRCS)
 				goto cp_again;
-			}
-
-			if (extra_roots) { /* reset to NULL */
-				cp_src->extra_roots = CSONPATH_NULL;
-				ist->cp.dst->extra_roots = CSONPATH_NULL;
-			}
 			break;
 		}
 		
@@ -246,23 +237,14 @@ static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in,
 			CSONPATH_JSON elems;
 			size_t start = 0, l, i;
 
-			/* nested : $1/$2 du niveau parent dans src et path_to_count */
-			if (!CSONPATH_IS_NULL(extra_roots)) {
-				ist->foreach.src->extra_roots = extra_roots;
-				if (ist->foreach.path_to_count)
-					ist->foreach.path_to_count->extra_roots = extra_roots;
-			}
-			elems = csonpath_find_all(ist->foreach.src, in);
+			elems = csp_find_all(ist->foreach.src, in, extra_roots);
 			if (ist->foreach.path_to_count) {
 				CSONPATH_JSON to_cnt =
-					csonpath_find_first(ist->foreach.path_to_count, out);
-				if (to_cnt != CSONPATH_NULL && CSONPATH_IS_ARRAY(to_cnt))
+					csp_find_first(ist->foreach.path_to_count,
+						       out, extra_roots);
+				if (!CSONPATH_IS_NULL(to_cnt) &&
+				    CSONPATH_IS_ARRAY(to_cnt))
 					start = CSONPATH_ARRAY_LENGTH(to_cnt);
-			}
-			if (!CSONPATH_IS_NULL(extra_roots)) {
-				ist->foreach.src->extra_roots = CSONPATH_NULL;
-				if (ist->foreach.path_to_count)
-					ist->foreach.path_to_count->extra_roots = CSONPATH_NULL;
 			}
 
 			if (!CSONPATH_IS_NULL(elems)) {

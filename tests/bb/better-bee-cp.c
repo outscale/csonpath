@@ -180,11 +180,46 @@ static void test_foreach_ref_nested(void)
 	json_object_put(in);
 }
 
+static void test_extra_roots_cleared(void)
+{
+	struct better_bee bb = {0};
+	json_object *rules = parse(
+		"[[\"foreach-ref\", \"$.nodes[*]\","
+		"   [[\"cp\", \"$2.labels\", \"$.rels[$1].labels\"]], \"$.rels\"]]");
+	json_object *in = parse(
+		"{\"nodes\":[{\"labels\":{\"name\":\"a\"}}]}");
+	json_object *in2 = parse(
+		"{\"nodes\":[{\"labels\":{\"name\":\"b\"}}]}");
+	json_object *rels;
+
+	assert(bb_compile(&bb, rules) == 0);
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
+
+	/* les chemins compilés ne gardent pas les $1/$2 du run */
+	assert(bb.ilst[0].t == BB_FOREACH_REF);
+	assert(bb.ilst[0].foreach.src->extra_roots == CSONPATH_NULL);
+	assert(bb.ilst[0].foreach.path_to_count->extra_roots == CSONPATH_NULL);
+
+	/* un second run sur une entrée neuve repart de zéro */
+	assert(bb_run(&bb, in2, NULL, NULL) == 0);
+	rels = field(in2, "rels");
+	assert(json_object_array_length(rels) == 1);
+	assert(!strcmp(json_object_get_string(
+		field(field(json_object_array_get_idx(rels, 0), "labels"),
+		      "name")), "b"));
+
+	bb_destroy(&bb);
+	json_object_put(rules);
+	json_object_put(in);
+	json_object_put(in2);
+}
+
 int main(void)
 {
 	test_cp_only();
 	test_cp_and_fallback();
 	test_foreach_ref();
 	test_foreach_ref_nested();
+	test_extra_roots_cleared();
 	return 0;
 }
