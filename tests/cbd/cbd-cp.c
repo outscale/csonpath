@@ -97,7 +97,7 @@ static void test_cp_and_fallback(void)
 
 	assert(cbd_compile(&cbd, rules) == 0);
 
-	/* cbd_compile() fait *cbd = {0}, donc le callback se pose après */
+	/* le callback est posé sur le programme déjà compilé */
 	cbd.unknow_callback = fallback;
 
 	assert(cbd_run(&cbd, in, out, NULL) == 0);

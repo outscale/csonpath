@@ -37,6 +37,15 @@ struct cbd_inst {
 	};
 };
 
+enum cbd_err {
+	CBD_EOK = 0,
+	CBD_ENOMEM,	/* allocation failed */
+	CBD_ERULES,	/* malformed rule set */
+	CBD_EPATH,	/* csonpath refused a path at compile time */
+	CBD_ERUN,	/* csonpath failed while running */
+	CBD_ECALLBACK,	/* the unknown-rule callback failed */
+};
+
 struct cbd {
 	struct cbd_inst *ilst;
 	size_t ilst_l;
@@ -44,9 +53,11 @@ struct cbd {
 	void *udata;
 	int (*unknow_callback)(struct cbd *, CSONPATH_JSON rules_line, CSONPATH_JSON in,
 			       CSONPATH_JSON out, CSONPATH_JSON extra_roots);
+	enum cbd_err err;
+	char *errmsg;	/* owned, NULL when err is CBD_ENOMEM/CBD_EOK */
 };
 
-static inline void cbd_destroy_inst(struct cbd_inst *ist)
+static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 {
 	switch (ist->t) {
 	case CBD_FOREACH_REF:
@@ -74,7 +85,7 @@ static inline void cbd_destroy_inst(struct cbd_inst *ist)
 	}	
 }
 
-static int cbd_add_inst(struct cbd *cbd, struct cbd_inst inst)
+static int cbd_add_inst(struct cbd cbd[static 1], struct cbd_inst inst)
 {
 	if (cbd->ilst_l >= cbd->ilst_s) {
 		size_t new_cap = cbd->ilst_s ? cbd->ilst_s * 2 : 8;
@@ -91,51 +102,132 @@ static int cbd_add_inst(struct cbd *cbd, struct cbd_inst inst)
 	return 0;
 }
 
-#define CBD_TRY(x) if (x) goto broken;
+static inline const char *cbd_error(const struct cbd cbd[static 1])
+{
+	if (cbd->errmsg)
+		return cbd->errmsg;
+	return cbd->err == CBD_ENOMEM ? "out of memory" : "";
+}
 
-static void cbd_destroy(struct cbd *cbd);
+static void cbd_fail(struct cbd cbd[static 1], enum cbd_err err, const char *msg)
+{
+	char *copy = NULL;
 
-static int cbd_compile_block(struct cbd *cbd, CSONPATH_JSON in)
+	if (cbd->err != CBD_EOK)	/* first error wins */
+		return;
+	if (msg) {
+		copy = strdup(msg);
+		if (!copy)
+			err = CBD_ENOMEM;
+	}
+	cbd->err = err;
+	cbd->errmsg = copy;
+}
+
+static void cbd_clear_error(struct cbd cbd[static 1])
+{
+	free(cbd->errmsg);
+	cbd->errmsg = NULL;
+	cbd->err = CBD_EOK;
+}
+
+static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *what)
+{
+	char tmp[160];
+
+	snprintf(tmp, sizeof tmp, "rule %ld: %s", (long)idx, what);
+	cbd_fail(cbd, CBD_ERULES, tmp);
+}
+
+/*
+ * csonpath_new() swallows the real compile error to stderr and returns
+ * NULL.  Compile with csonpath_new_ex(path, CSONPATH_NO_DETROY) instead so
+ * compile_error can be copied into the csonpath_better_deal.  On failure `dst` is
+ * left NULL and the caller decides how to unwind.
+ */
+#define CBD_COMPILE_PATH(cbd, dst, path)					\
+	do {								\
+		const char *cbd_path_ = (path);				\
+									\
+		(dst) = NULL;						\
+		if (!cbd_path_) {					\
+			cbd_fail(cbd, CBD_ERULES, "path must be a string"); \
+			break;						\
+		}							\
+		(dst) = CSONPATH_FUNC(csonpath_new_ex)(			\
+			cbd_path_, CSONPATH_NO_DETROY);			\
+		if (!(dst)) {						\
+			cbd_fail(cbd, CBD_ENOMEM, NULL);			\
+			break;						\
+		}							\
+		if ((dst)->compile_error) {				\
+			cbd_fail(cbd, CBD_EPATH, (dst)->compile_error);	\
+			CSONPATH_FUNC(csonpath_destroy)(dst);		\
+			(dst) = NULL;					\
+		}							\
+	} while (0)
+
+static void cbd_destroy(struct cbd cbd[static 1]);
+
+static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 {
 	CSONPATH_JSON line;
-	/* this is use to automatically free half done half broken and unpush instructions */
+	/* frees the cp dst if the instruction never reaches ilst */
 	struct csonpath *to_destroy = NULL;
 
-	if (!CSONPATH_IS_ARRAY(in))
+	if (!CSONPATH_IS_ARRAY(in)) {
+		cbd_fail(cbd, CBD_ERULES, "rules must be an array");
 		goto broken;
+	}
 
 	CSONPATH_FOREACH_ARRAY(in, line, idx) {
+		CSONPATH_JSON inst_name;
 		const char *s;
-		CSONPATH_JSON inst_name = CSONPATH_AT(line, 0);
 
-		if (!CSONPATH_IS_STR(inst_name))
-		        goto broken;
+		if (!CSONPATH_IS_ARRAY(line)) {
+			cbd_fail_rule(cbd, idx, "expected an array");
+			goto broken;
+		}
+		inst_name = CSONPATH_AT(line, 0);
+		if (!CSONPATH_IS_STR(inst_name)) {
+			cbd_fail_rule(cbd, idx, "name must be a string");
+			goto broken;
+		}
 		s = CSONPATH_GET_STR(inst_name);
-		if (!s)
-			goto cp_ok;
+		if (!s) {
+			cbd_fail_rule(cbd, idx, "name is not valid UTF-8");
+			goto broken;
+		}
 		if (!strcmp(s, "cp")) {
 			struct cbd_inst icp = {.t=CBD_CP};
 			CSONPATH_JSON src = CSONPATH_AT(line, 1);
-			struct csonpath *dst = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(line, 2)));
-			to_destroy = dst;
+			struct csonpath *dst;
 
+			CBD_COMPILE_PATH(cbd, dst,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 2)));
+			to_destroy = dst;
 			if (!dst)
 				goto broken;
 			if (CSONPATH_IS_ARRAY(src)) {
-				int l = CSONPATH_ARRAY_LENGTH(src);
-				if (!l)
-					goto broken;
-				struct csonpath **srcs = malloc(l * sizeof *srcs);
+				int l = (int)CSONPATH_ARRAY_LENGTH(src);
+				struct csonpath **srcs;
 
-				icp.f |= CBD_FLAG_MULT_SRCS;
-				if (!srcs)
+				if (!l) {
+					cbd_fail_rule(cbd, idx, "cp source list is empty");
 					goto broken;
+				}
+				srcs = malloc(l * sizeof *srcs);
+				if (!srcs) {
+					cbd_fail(cbd, CBD_ENOMEM, NULL);
+					goto broken;
+				}
+				icp.f |= CBD_FLAG_MULT_SRCS;
 				for (int i = 0; i < l; ++i) {
-					srcs[i] = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(src, i)));
+					CBD_COMPILE_PATH(cbd, srcs[i],
+							CSONPATH_GET_STR(CSONPATH_AT(src, i)));
 					if (!srcs[i]) {
-						for (--i; i >= 0; --i) {
-							csonpath_destroy(srcs[i]);
-						}
+						for (--i; i >= 0; --i)
+							CSONPATH_FUNC(csonpath_destroy)(srcs[i]);
 						free(srcs);
 						goto broken;
 					}
@@ -143,64 +235,99 @@ static int cbd_compile_block(struct cbd *cbd, CSONPATH_JSON in)
 				icp.cp.nb_srcs = l;
 				icp.cp.srcs = srcs;
 			} else {
-				icp.cp.src = csonpath_new(CSONPATH_GET_STR(src));
+				CBD_COMPILE_PATH(cbd, icp.cp.src,
+						CSONPATH_GET_STR(src));
 				if (!icp.cp.src)
 					goto broken;
 			}
-		cp_ok:
 			icp.cp.dst = dst;
+			if (cbd_add_inst(cbd, icp) < 0) {
+				if (icp.f & CBD_FLAG_MULT_SRCS) {
+					for (int i = 0; i < icp.cp.nb_srcs; ++i)
+						CSONPATH_FUNC(csonpath_destroy)(icp.cp.srcs[i]);
+					free(icp.cp.srcs);
+				} else {
+					CSONPATH_FUNC(csonpath_destroy)(icp.cp.src);
+				}
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns dst */
+			}
 			to_destroy = NULL;
-			CBD_TRY(cbd_add_inst(cbd, icp) < 0);
 		} else if (!strcmp(s, "foreach-ref")) {
 			size_t self = cbd->ilst_l;	/* AVANT l'add */
 			struct cbd_inst ifr = {.t = CBD_FOREACH_REF};
 			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
 
-			ifr.foreach.src = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			CBD_COMPILE_PATH(cbd, ifr.foreach.src,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
 			if (!ifr.foreach.src)
 				goto broken;
 			if (ptc != CSONPATH_NULL) {
-				ifr.foreach.path_to_count = csonpath_new(CSONPATH_GET_STR(ptc));
+				CBD_COMPILE_PATH(cbd, ifr.foreach.path_to_count,
+						CSONPATH_GET_STR(ptc));
 				if (!ifr.foreach.path_to_count) {
-					csonpath_destroy(ifr.foreach.src);
+					CSONPATH_FUNC(csonpath_destroy)(ifr.foreach.src);
 					goto broken;
 				}
 			}
 			if (cbd_add_inst(cbd, ifr) < 0) {
 				if (ptc != CSONPATH_NULL)
-					csonpath_destroy(ifr.foreach.path_to_count);
-				csonpath_destroy(ifr.foreach.src);
-				goto broken;	/* + free src/count locaux */
+					CSONPATH_FUNC(csonpath_destroy)(ifr.foreach.path_to_count);
+				CSONPATH_FUNC(csonpath_destroy)(ifr.foreach.src);
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
 			}
 			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0)
 				goto broken;	/* l'inst est dans ilst */
 			/* re-fetch : le body a realloc */
 			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
 		} else {
-			CBD_TRY(cbd_add_inst(cbd, (struct cbd_inst){.t=CBD_UNKNOW, .cbd_unknow.rules_line=line }) < 0);
+			if (cbd_add_inst(cbd, (struct cbd_inst){
+						.t = CBD_UNKNOW,
+						.cbd_unknow.rules_line = line}) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
 			CSONPATH_INREF(line);
 		}
 	}
-	CBD_TRY(cbd_add_inst(cbd, (struct cbd_inst){.t=CBD_END}) < 0);
+	if (cbd_add_inst(cbd, (struct cbd_inst){.t = CBD_END}) < 0) {
+		cbd_fail(cbd, CBD_ENOMEM, NULL);
+		return -1;
+	}
 	return 0;
 
 broken:
-	csonpath_destroy(to_destroy);
+	if (cbd->err == CBD_EOK)
+		cbd_fail(cbd, CBD_ERULES, "invalid rules");
+	CSONPATH_FUNC(csonpath_destroy)(to_destroy);
 	return -1;
 }
 
-static int cbd_compile(struct cbd *cbd, CSONPATH_JSON in)
+static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 {
-	*cbd = (struct cbd){};
+	cbd_destroy(cbd);
 	if (cbd_compile_block(cbd, in) < 0) {
-		cbd_destroy(cbd);
-		cbd_add_inst(cbd, (struct cbd_inst){.t = CBD_BROKEN});
+		/*
+		 * Un programme à moitié construit n'est pas sûr à parcourir :
+		 * la première instruction devient le sentinel CBD_BROKEN (ses
+		 * ressources sont libérées ici).  cbd->ilst_l et les
+		 * instructions suivantes restent intacts : cbd_destroy les
+		 * libérera toutes.  cbd->errmsg (la vraie erreur de compile)
+		 * doit survivre jusqu'à pycbd_raise.
+		 */
+		if (cbd->ilst_l) {
+			cbd_destroy_inst(&cbd->ilst[0]);
+			cbd->ilst[0] = (struct cbd_inst){.t = CBD_BROKEN};
+		} else if (cbd_add_inst(cbd, (struct cbd_inst){.t = CBD_BROKEN}) < 0) {
+			cbd_fail(cbd, CBD_ENOMEM, NULL);
+		}
 		return -1;
 	}
 	return 0;
 }
 
-static int cbd_run_(struct cbd *cbd, struct cbd_inst *ist, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
 {
 	if (ist->t == CBD_BROKEN) {
 		return -1;
@@ -224,52 +351,78 @@ static int cbd_run_(struct cbd *cbd, struct cbd_inst *ist, CSONPATH_JSON in, CSO
 			}
 				
 			r = csp_find_first(cp_src, in, extra_roots);
-			if (!CSONPATH_IS_NULL(r))
-				csp_update_or_create(ist->cp.dst, out, r,
-						     extra_roots);
-			else if (ist->f & CBD_FLAG_MULT_SRCS)
+			if (CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN, "path evaluation failed");
+				return -1;
+			}
+			if (!CSONPATH_IS_NULL(r)) {
+				if (csp_update_or_create(ist->cp.dst, out, r,
+							 extra_roots) < 0 ||
+				    CSONPATH_EXCEPTION_OCCURRED()) {
+					cbd_fail(cbd, CBD_ERUN, "copy failed");
+					return -1;
+				}
+			} else if (ist->f & CBD_FLAG_MULT_SRCS) {
 				goto cp_again;
+			}
 			break;
 		}
 		
 		case CBD_FOREACH_REF:
 		{
-			CSONPATH_JSON elems;
+			CSONPATH_AUTO CSONPATH_JSON elems = NULL;
 			size_t start = 0, l, i;
 
 			elems = csp_find_all(ist->foreach.src, in, extra_roots);
+			if (CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN, "path evaluation failed");
+				return -1;
+			}
 			if (ist->foreach.path_to_count) {
+				/* borrowed: never wrap in CSONPATH_AUTO */
 				CSONPATH_JSON to_cnt =
 					csp_find_first(ist->foreach.path_to_count,
 						       out, extra_roots);
+				if (CSONPATH_EXCEPTION_OCCURRED()) {
+					cbd_fail(cbd, CBD_ERUN,
+						"path evaluation failed");
+					return -1;
+				}
 				if (!CSONPATH_IS_NULL(to_cnt) &&
 				    CSONPATH_IS_ARRAY(to_cnt))
 					start = CSONPATH_ARRAY_LENGTH(to_cnt);
 			}
 
 			if (!CSONPATH_IS_NULL(elems)) {
-				CSONPATH_JSON roots = CSONPATH_NEW_ARRAY();
+				CSONPATH_AUTO CSONPATH_JSON roots = NULL;
 
+				roots = CSONPATH_NEW_ARRAY();
+				if (!roots) {
+					cbd_fail(cbd, CBD_ENOMEM, NULL);
+					return -1;
+				}
 				l = CSONPATH_ARRAY_LENGTH(elems);
 				for (i = 0; i < l; ++i) {
 					CSONPATH_JSON el = CSONPATH_AT(elems, i);
-					CSONPATH_JSON idx;
+					CSONPATH_AUTO CSONPATH_JSON idx = NULL;
 
 					CSONPATH_ARRAY_CLEAR(roots);
 					idx = CSONPATH_NEW_INT(i + start);
-					CSONPATH_ARRAY_APPEND(roots, idx);
-					CSONPATH_ARRAY_APPEND(roots, el);
-					CSONPATH_REMOVE(idx);
-
-					/* s'arrête sur le CBD_END du body */
-					if (cbd_run_(cbd, ist + 1, in, out, roots) < 0) {
-						CSONPATH_REMOVE(roots);
-						CSONPATH_REMOVE(elems);
+					if (!idx) {
+						cbd_fail(cbd, CBD_ENOMEM, NULL);
 						return -1;
 					}
+					CSONPATH_ARRAY_APPEND(roots, idx);
+					CSONPATH_ARRAY_APPEND(roots, el);
+					if (CSONPATH_EXCEPTION_OCCURRED()) {
+						cbd_fail(cbd, CBD_ENOMEM, NULL);
+						return -1;
+					}
+
+					/* s'arrête sur le CBD_END du body */
+					if (cbd_run_(cbd, ist + 1, in, out, roots) < 0)
+						return -1;
 				}
-				CSONPATH_REMOVE(roots);
-				CSONPATH_REMOVE(elems);
 			}
 
 			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
@@ -279,35 +432,36 @@ static int cbd_run_(struct cbd *cbd, struct cbd_inst *ist, CSONPATH_JSON in, CSO
 		case CBD_UNKNOW:
 			if (cbd->unknow_callback &&
 			    cbd->unknow_callback(cbd, ist->cbd_unknow.rules_line,
-						in, out, extra_roots) < 0)
+						in, out, extra_roots) < 0) {
+				cbd_fail(cbd, CBD_ECALLBACK, "callback failed");
 				return -1;
+			}
 			break;
 		}
 	}
 	return 0;
 }
 
-static int cbd_run(struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+static int cbd_run(struct cbd cbd[static 1], CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
 {
 	if (CSONPATH_IS_NULL(out))
 		out = in;
-	
-	struct cbd_inst *ist = cbd->ilst;
-
-	return cbd_run_(cbd, ist, in, out, extra_roots);
+	if (!cbd->ilst) {
+		cbd_fail(cbd, CBD_ENOMEM, NULL);
+		return -1;
+	}
+	if (cbd->ilst->t == CBD_BROKEN)
+		return -1;	/* garde l'erreur de compile */
+	cbd_clear_error(cbd);
+	return cbd_run_(cbd, cbd->ilst, in, out, extra_roots);
 }
 
-static void cbd_destroy(struct cbd *cbd)
+static void cbd_destroy(struct cbd cbd[static 1])
 {
-	if (!cbd)
-		return;
-
-	for (size_t i = 0; i < cbd->ilst_l; ++i) {
-		struct cbd_inst *ist = &cbd->ilst[i];
-
-		cbd_destroy_inst(ist);
-	}
+	for (size_t i = 0; i < cbd->ilst_l; ++i)
+		cbd_destroy_inst(&cbd->ilst[i]);
 
 	free(cbd->ilst);
+	free(cbd->errmsg);
 	*cbd = (struct cbd){};
 }
