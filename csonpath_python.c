@@ -638,7 +638,7 @@ static PyObject *pycbd_run(PyBetterDealObject *self, PyObject* args, PyObject* k
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
 				     &in, &out, &extra_objs))
         BAD_ARG();
-    cbd_run_(&self->cbd, in, out, extra_objs);
+    cbd_run(&self->cbd, in, out, extra_objs);
     return Py_None;
 }
 
