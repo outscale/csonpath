@@ -156,10 +156,35 @@ static void test_foreach_ref(void)
 	json_object_put(in);
 }
 
+static void test_foreach_ref_nested(void)
+{
+	struct better_bee bb = {0};
+	json_object *rules = parse(
+		"[[\"foreach-ref\", \"$.groups[*]\","
+		"   [[\"foreach-ref\", \"$2.items[*]\","
+		"      [[\"cp\", \"$2\", \"$.flat[$1]\"]]]]]]");
+	json_object *in = parse(
+		"{\"groups\":[{\"items\":[10,20]},{\"items\":[30]}],\"flat\":[]}");
+	json_object *flat;
+
+	assert(bb_compile(&bb, rules) == 0);
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
+
+	flat = field(in, "flat");
+	assert(json_object_array_length(flat) == 2);
+	assert(json_object_get_int(json_object_array_get_idx(flat, 0)) == 30);
+	assert(json_object_get_int(json_object_array_get_idx(flat, 1)) == 20);
+
+	bb_destroy(&bb);
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 int main(void)
 {
 	test_cp_only();
 	test_cp_and_fallback();
 	test_foreach_ref();
+	test_foreach_ref_nested();
 	return 0;
 }

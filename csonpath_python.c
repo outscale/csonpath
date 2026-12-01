@@ -638,7 +638,11 @@ static PyObject *pybb_run(PyBetterBeeObject *self, PyObject* args, PyObject* kwa
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
 				     &in, &out, &extra_objs))
         BAD_ARG();
-    bb_run(&self->bb, in, out, extra_objs);
+    if (bb_run(&self->bb, in, out, extra_objs) < 0) {
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "better-bee run failed");
+        return NULL;
+    }
     return Py_None;
 }
 

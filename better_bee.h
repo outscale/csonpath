@@ -155,6 +155,8 @@ static int bb_compile_block(struct better_bee *bb, CSONPATH_JSON in)
 			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
 
 			ifr.foreach.src = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			if (!ifr.foreach.src)
+				goto broken;
 			if (ptc != CSONPATH_NULL) {
 				ifr.foreach.path_to_count = csonpath_new(CSONPATH_GET_STR(ptc));
 				if (!ifr.foreach.path_to_count) {
@@ -241,29 +243,47 @@ static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in,
 		
 		case BB_FOREACH_REF:
 		{
-			CSONPATH_JSON elems = csonpath_find_all(ist->foreach.src, in);
+			CSONPATH_JSON elems;
+			size_t start = 0, l, i;
 
-			/* bind src/count aux roots entrants, find_all, unbind */
+			/* nested : $1/$2 du niveau parent dans src et path_to_count */
+			if (!CSONPATH_IS_NULL(extra_roots)) {
+				ist->foreach.src->extra_roots = extra_roots;
+				if (ist->foreach.path_to_count)
+					ist->foreach.path_to_count->extra_roots = extra_roots;
+			}
+			elems = csonpath_find_all(ist->foreach.src, in);
+			if (ist->foreach.path_to_count) {
+				CSONPATH_JSON to_cnt =
+					csonpath_find_first(ist->foreach.path_to_count, out);
+				start = CSONPATH_ARRAY_LENGTH(to_cnt);
+			}
+			if (!CSONPATH_IS_NULL(extra_roots)) {
+				ist->foreach.src->extra_roots = CSONPATH_NULL;
+				if (ist->foreach.path_to_count)
+					ist->foreach.path_to_count->extra_roots = CSONPATH_NULL;
+			}
+
 			if (!CSONPATH_IS_NULL(elems)) {
 				CSONPATH_JSON roots = CSONPATH_NEW_ARRAY();
-				size_t start = 0, l = CSONPATH_ARRAY_LENGTH(elems);
 
-				if (ist->foreach.path_to_count) {
-					CSONPATH_JSON to_cnt = csonpath_find_first(ist->foreach.path_to_count, out);
-					start = CSONPATH_ARRAY_LENGTH(to_cnt);
-				}
-
-				for (size_t i = 0; i < l; ++i) {
+				l = CSONPATH_ARRAY_LENGTH(elems);
+				for (i = 0; i < l; ++i) {
 					CSONPATH_JSON el = CSONPATH_AT(elems, i);
-					CSONPATH_ARRAY_CLEAR(roots);
-					CSONPATH_JSON idx = CSONPATH_NEW_INT(i + start);
+					CSONPATH_JSON idx;
 
+					CSONPATH_ARRAY_CLEAR(roots);
+					idx = CSONPATH_NEW_INT(i + start);
 					CSONPATH_ARRAY_APPEND(roots, idx);
 					CSONPATH_ARRAY_APPEND(roots, el);
 					CSONPATH_REMOVE(idx);
 
 					/* s'arrête sur le BB_END du body */
-					bb_run_(bb, ist + 1, in, out, roots);
+					if (bb_run_(bb, ist + 1, in, out, roots) < 0) {
+						CSONPATH_REMOVE(roots);
+						CSONPATH_REMOVE(elems);
+						return -1;
+					}
 				}
 				CSONPATH_REMOVE(roots);
 				CSONPATH_REMOVE(elems);
@@ -274,9 +294,11 @@ static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in,
 			break;
 		}
 		case BB_UNKNOW:
-			if (bb->unknow_callback)
-				bb->unknow_callback(bb, ist->bb_unknow.rules_line,
-						    in, out, extra_roots);
+			if (bb->unknow_callback &&
+			    bb->unknow_callback(bb, ist->bb_unknow.rules_line,
+						in, out, extra_roots) < 0)
+				return -1;
+			break;
 		}
 	}
 	return 0;
