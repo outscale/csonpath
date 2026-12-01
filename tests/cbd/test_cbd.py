@@ -114,3 +114,14 @@ def test_foreach_ref_path_to_count() -> None:
     cbd.run(data)
 
     assert data["out"] == [{"name": "existing"}, {"name": "a"}, {"name": "b"}]
+
+
+def test_callback_exception_propagates() -> None:
+    cbd = BetterDeal([["bogus", "$.a"]])
+
+    def cb(line, json_in, json_out, extra_roots) -> None:
+        raise ValueError("Unknown action: bogus")
+
+    cbd.set_callback(cb)
+    with pytest.raises(ValueError, match="Unknown action"):
+        cbd.run({"a": 1})

@@ -638,7 +638,11 @@ static PyObject *pycbd_run(PyBetterDealObject *self, PyObject* args, PyObject* k
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
 				     &in, &out, &extra_objs))
         BAD_ARG();
-    cbd_run(&self->cbd, in, out, extra_objs);
+    if (cbd_run(&self->cbd, in, out, extra_objs) < 0) {
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "cbd run failed");
+        return NULL;
+    }
     return Py_None;
 }
 
