@@ -26,7 +26,7 @@ struct cbd_inst {
 		struct cbd_cpinfo cp;
 		struct {
 			struct csonpath *src;	/* compilé avec CSONPATH_RETURN_EMPTY_ARRAY */
-			struct csonpath *count;	/* path_to_count, ou NULL */
+			struct csonpath *path_to_count;	/* path_to_count, ou NULL */
 			int next_inst;
 		} foreach;
 		struct {
@@ -47,6 +47,10 @@ struct cbd {
 static inline void cbd_destroy_inst(struct cbd_inst *ist)
 {
 	switch (ist->t) {
+	case CBD_FOREACH_REF:
+		csonpath_destroy(ist->foreach.src);
+		csonpath_destroy(ist->foreach.path_to_count);
+		break;
 	case CBD_CP:
 		if (ist->f & CBD_FLAG_MULT_SRCS) {
 			for (int i = 0; i < ist->cp.nb_srcs; ++i) {
@@ -95,7 +99,6 @@ static int cbd_compile_block(struct cbd *cbd, CSONPATH_JSON in)
 	/* this is use to automatically free half done half broken and unpush instructions */
 	struct csonpath *to_destroy = NULL;
 
-	*cbd = (struct cbd){}; /* zero init */
 	if (!CSONPATH_IS_ARRAY(in))
 		goto broken;
 
@@ -146,6 +149,29 @@ static int cbd_compile_block(struct cbd *cbd, CSONPATH_JSON in)
 			icp.cp.dst = dst;
 			to_destroy = NULL;
 			CBD_TRY(cbd_add_inst(cbd, icp) < 0);
+		} else if (!strcmp(s, "foreach-ref")) {
+			size_t self = cbd->ilst_l;	/* AVANT l'add */
+			struct cbd_inst ifr = {.t = CBD_FOREACH_REF};
+			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
+
+			ifr.foreach.src = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			if (ptc != CSONPATH_NULL) {
+				ifr.foreach.path_to_count = csonpath_new(CSONPATH_GET_STR(ptc));
+				if (!ifr.foreach.path_to_count) {
+					csonpath_destroy(ifr.foreach.src);
+					goto broken;
+				}
+			}
+			if (cbd_add_inst(cbd, ifr) < 0) {
+				if (ptc != CSONPATH_NULL)
+					csonpath_destroy(ifr.foreach.path_to_count);
+				csonpath_destroy(ifr.foreach.src);
+				goto broken;	/* + free src/count locaux */
+			}
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0)
+				goto broken;	/* l'inst est dans ilst */
+			/* re-fetch : le body a realloc */
+			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
 		} else {
 			CBD_TRY(cbd_add_inst(cbd, (struct cbd_inst){.t=CBD_UNKNOW, .cbd_unknow.rules_line=line }) < 0);
 			CSONPATH_INREF(line);
@@ -170,13 +196,8 @@ static int cbd_compile(struct cbd *cbd, CSONPATH_JSON in)
 	return 0;
 }
 
-static int cbd_run_(struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+static int cbd_run_(struct cbd *cbd, struct cbd_inst *ist, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
 {
-	if (CSONPATH_IS_NULL(out))
-		out = in;
-
-	struct cbd_inst *ist = cbd->ilst;
-
 	if (ist->t == CBD_BROKEN) {
 		return -1;
 	}
@@ -217,6 +238,41 @@ static int cbd_run_(struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPA
 			}
 			break;
 		}
+		
+		case CBD_FOREACH_REF:
+		{
+			CSONPATH_JSON elems = csonpath_find_all(ist->foreach.src, in);
+
+			/* bind src/count aux roots entrants, find_all, unbind */
+			if (!CSONPATH_IS_NULL(elems)) {
+				CSONPATH_JSON roots = CSONPATH_NEW_ARRAY();
+				size_t start = 0, l = CSONPATH_ARRAY_LENGTH(elems);
+
+				if (ist->foreach.path_to_count) {
+					CSONPATH_JSON to_cnt = csonpath_find_first(ist->foreach.path_to_count, out);
+					start = CSONPATH_ARRAY_LENGTH(to_cnt);
+				}
+
+				for (size_t i = 0; i < l; ++i) {
+					CSONPATH_JSON el = CSONPATH_AT(elems, i);
+					CSONPATH_ARRAY_CLEAR(roots);
+					CSONPATH_JSON idx = CSONPATH_NEW_INT(i + start);
+
+					CSONPATH_ARRAY_APPEND(roots, idx);
+					CSONPATH_ARRAY_APPEND(roots, el);
+					CSONPATH_REMOVE(idx);
+
+					/* s'arrête sur le CBD_END du body */
+					cbd_run_(cbd, ist + 1, in, out, roots);
+				}
+				CSONPATH_REMOVE(roots);
+				CSONPATH_REMOVE(elems);
+			}
+
+			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
+			ist = cbd->ilst + ist->foreach.next_inst - 1;
+			break;
+		}
 		case CBD_UNKNOW:
 			if (cbd->unknow_callback)
 				cbd->unknow_callback(cbd, ist->cbd_unknow.rules_line,
@@ -226,6 +282,15 @@ static int cbd_run_(struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPA
 	return 0;
 }
 
+static int cbd_run(struct cbd *cbd, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+{
+	if (CSONPATH_IS_NULL(out))
+		out = in;
+	
+	struct cbd_inst *ist = cbd->ilst;
+
+	return cbd_run_(cbd, ist, in, out, extra_roots);
+}
 
 static void cbd_destroy(struct cbd *cbd)
 {
