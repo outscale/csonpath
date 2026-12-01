@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import pytest
 import csonpath
 
 from csonpath import BetterBee
-
 
 def test_cp_only() -> None:
     bb = BetterBee(
@@ -37,27 +37,27 @@ def test_cp_and_fallback() -> None:
 
     calls: list[str] = []
 
-def fallback(line, json_in, json_out, extra_roots) -> None:
-    calls.append(line[0])
-    assert line[0] == "set"
-    csonpath.CsonPath(line[1]).update_or_create(json_out, line[2])
+    def fallback(line, json_in, json_out, extra_roots) -> None:
+        calls.append(line[0])
+        assert line[0] == "set"
+        csonpath.CsonPath(line[1]).update_or_create(json_out, line[2])
 
-    bb.set_callback(fallback)
+        bb.set_callback(fallback)
 
-    json_in = {"user": {"name": "alice", "age": 30}}
-    json_out: dict = {}
+        json_in = {"user": {"name": "alice", "age": 30}}
+        json_out: dict = {}
 
-    bb.run(json_in, json_out)
+        bb.run(json_in, json_out)
 
-    assert calls == ["set", "set", "set"]
-    assert json_out == {
-        "name": "alice",
-        "age": 30,
-        "greeting": "hello",
-        "role": "admin",
-        "count": 3,
+        assert calls == ["set", "set", "set"]
+        assert json_out == {
+            "name": "alice",
+            "age": 30,
+            "greeting": "hello",
+            "role": "admin",
+            "count": 3,
     }
-    assert json_in == {"user": {"name": "alice", "age": 30}}
+        assert json_in == {"user": {"name": "alice", "age": 30}}
 
 
 def test_cp_array_src() -> None:
@@ -80,3 +80,37 @@ def test_cp_array_src_missing() -> None:
     bb.run(data)
     assert "dest" not in data
 
+def test_foreach_ref() -> None:
+    bb = BetterBee(
+        [
+            ["foreach-ref", "$.items[*]", [["cp", "$2.name", "$.out[$1].name"]]],
+            ["cp", "$.items[0].city", "$.first_city"],
+        ]
+    )
+    data = {
+        "items": [
+            {"name": "Alice", "city": "Wonderland"},
+            {"name": "Bob", "city": "Builderland"},
+        ],
+        "out": [],
+    }
+
+    bb.run(data)
+    assert data["out"] == [{"name": "Alice"}, {"name": "Bob"}]
+    assert data["first_city"] == "Wonderland"  # le cp après le foreach a tourné
+
+
+def test_foreach_ref_path_to_count() -> None:
+    bb = BetterBee(
+        [
+            ["foreach-ref", "$.items[*]", [["cp", "$2.name", "$.out[$1].name"]], "$.out"],
+        ]
+    )
+    data = {
+        "items": [{"name": "a"}, {"name": "b"}],
+        "out": [{"name": "existing"}],
+    }
+
+    bb.run(data)
+
+    assert data["out"] == [{"name": "existing"}, {"name": "a"}, {"name": "b"}]

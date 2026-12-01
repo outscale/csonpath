@@ -26,7 +26,7 @@ struct bb_inst {
 		struct bb_cpinfo cp;
 		struct {
 			struct csonpath *src;	/* compilé avec CSONPATH_RETURN_EMPTY_ARRAY */
-			struct csonpath *count;	/* path_to_count, ou NULL */
+			struct csonpath *path_to_count;	/* path_to_count, ou NULL */
 			int next_inst;
 		} foreach;
 		struct {
@@ -47,6 +47,10 @@ struct better_bee {
 static inline void bb_destroy_inst(struct bb_inst *ist)
 {
 	switch (ist->t) {
+	case BB_FOREACH_REF:
+		csonpath_destroy(ist->foreach.src);
+		csonpath_destroy(ist->foreach.path_to_count);
+		break;
 	case BB_CP:
 		if (ist->f & BB_FLAG_MULT_SRCS) {
 			for (int i = 0; i < ist->cp.nb_srcs; ++i) {
@@ -95,7 +99,6 @@ static int bb_compile_block(struct better_bee *bb, CSONPATH_JSON in)
 	/* this is use to automatically free half done half broken and unpush instructions */
 	struct csonpath *to_destroy = NULL;
 
-	*bb = (struct better_bee){}; /* zero init */
 	if (!CSONPATH_IS_ARRAY(in))
 		goto broken;
 
@@ -146,6 +149,29 @@ static int bb_compile_block(struct better_bee *bb, CSONPATH_JSON in)
 			icp.cp.dst = dst;
 			to_destroy = NULL;
 			BB_TRY(bb_add_inst(bb, icp) < 0);
+		} else if (!strcmp(s, "foreach-ref")) {
+			size_t self = bb->ilst_l;	/* AVANT l'add */
+			struct bb_inst ifr = {.t = BB_FOREACH_REF};
+			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
+
+			ifr.foreach.src = csonpath_new(CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			if (ptc != CSONPATH_NULL) {
+				ifr.foreach.path_to_count = csonpath_new(CSONPATH_GET_STR(ptc));
+				if (!ifr.foreach.path_to_count) {
+					csonpath_destroy(ifr.foreach.src);
+					goto broken;
+				}
+			}
+			if (bb_add_inst(bb, ifr) < 0) {
+				if (ptc != CSONPATH_NULL)
+					csonpath_destroy(ifr.foreach.path_to_count);
+				csonpath_destroy(ifr.foreach.src);
+				goto broken;	/* + free src/count locaux */
+			}
+			if (bb_compile_block(bb, CSONPATH_AT(line, 2)) < 0)
+				goto broken;	/* l'inst est dans ilst */
+			/* re-fetch : le body a realloc */
+			bb->ilst[self].foreach.next_inst = (int)bb->ilst_l;
 		} else {
 			BB_TRY(bb_add_inst(bb, (struct bb_inst){.t=BB_UNKNOW, .bb_unknow.rules_line=line }) < 0);
 			CSONPATH_INREF(line);
@@ -170,13 +196,8 @@ static int bb_compile(struct better_bee *bb, CSONPATH_JSON in)
 	return 0;
 }
 
-static int bb_run_(struct better_bee *bb, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+static int bb_run_(struct better_bee *bb, struct bb_inst *ist, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
 {
-	if (CSONPATH_IS_NULL(out))
-		out = in;
-
-	struct bb_inst *ist = bb->ilst;
-
 	if (ist->t == BB_BROKEN) {
 		return -1;
 	}
@@ -217,6 +238,41 @@ static int bb_run_(struct better_bee *bb, CSONPATH_JSON in, CSONPATH_JSON out, C
 			}
 			break;
 		}
+		
+		case BB_FOREACH_REF:
+		{
+			CSONPATH_JSON elems = csonpath_find_all(ist->foreach.src, in);
+
+			/* bind src/count aux roots entrants, find_all, unbind */
+			if (!CSONPATH_IS_NULL(elems)) {
+				CSONPATH_JSON roots = CSONPATH_NEW_ARRAY();
+				size_t start = 0, l = CSONPATH_ARRAY_LENGTH(elems);
+
+				if (ist->foreach.path_to_count) {
+					CSONPATH_JSON to_cnt = csonpath_find_first(ist->foreach.path_to_count, out);
+					start = CSONPATH_ARRAY_LENGTH(to_cnt);
+				}
+
+				for (size_t i = 0; i < l; ++i) {
+					CSONPATH_JSON el = CSONPATH_AT(elems, i);
+					CSONPATH_ARRAY_CLEAR(roots);
+					CSONPATH_JSON idx = CSONPATH_NEW_INT(i + start);
+
+					CSONPATH_ARRAY_APPEND(roots, idx);
+					CSONPATH_ARRAY_APPEND(roots, el);
+					CSONPATH_REMOVE(idx);
+
+					/* s'arrête sur le BB_END du body */
+					bb_run_(bb, ist + 1, in, out, roots);
+				}
+				CSONPATH_REMOVE(roots);
+				CSONPATH_REMOVE(elems);
+			}
+
+			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
+			ist = bb->ilst + ist->foreach.next_inst - 1;
+			break;
+		}
 		case BB_UNKNOW:
 			if (bb->unknow_callback)
 				bb->unknow_callback(bb, ist->bb_unknow.rules_line,
@@ -226,6 +282,15 @@ static int bb_run_(struct better_bee *bb, CSONPATH_JSON in, CSONPATH_JSON out, C
 	return 0;
 }
 
+static int bb_run(struct better_bee *bb, CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)
+{
+	if (CSONPATH_IS_NULL(out))
+		out = in;
+	
+	struct bb_inst *ist = bb->ilst;
+
+	return bb_run_(bb, ist, in, out, extra_roots);
+}
 
 static void bb_destroy(struct better_bee *bb)
 {

@@ -638,7 +638,7 @@ static PyObject *pybb_run(PyBetterBeeObject *self, PyObject* args, PyObject* kwa
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
 				     &in, &out, &extra_objs))
         BAD_ARG();
-    bb_run_(&self->bb, in, out, extra_objs);
+    bb_run(&self->bb, in, out, extra_objs);
     return Py_None;
 }
 

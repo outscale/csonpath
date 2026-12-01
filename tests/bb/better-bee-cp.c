@@ -66,7 +66,7 @@ static void test_cp_only(void)
 	json_object *in = parse("{\"a\":{\"b\":42},\"list\":[7,8,9]}");
 
 	assert(bb_compile(&bb, rules) == 0);
-	assert(bb_run_(&bb, in, NULL, NULL) == 0);
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
 
 	assert(json_object_get_int(field(in, "copied")) == 42);
 	assert(json_object_get_int(field(in, "first")) == 7);
@@ -100,7 +100,7 @@ static void test_cp_and_fallback(void)
 	/* bb_compile() fait *bb = {0}, donc le callback se pose après */
 	bb.unknow_callback = fallback;
 
-	assert(bb_run_(&bb, in, out, NULL) == 0);
+	assert(bb_run(&bb, in, out, NULL) == 0);
 
 	assert(fallback_calls == 3);
 	assert(sets_applied == 3);
@@ -125,9 +125,41 @@ static void test_cp_and_fallback(void)
 	json_object_put(out);
 }
 
+static void test_foreach_ref(void)
+{
+	struct better_bee bb = {0};
+	json_object *rules = parse(
+		"[[\"foreach-ref\", \"$.items[*]\","
+		"   [[\"cp\", \"$2.name\", \"$.out[$1].name\"]]],"
+		" [\"cp\", \"$.items[0].city\", \"$.first_city\"]]");
+	json_object *in = parse(
+		"{\"items\":[{\"name\":\"Alice\",\"city\":\"Wonderland\"},"
+		"           {\"name\":\"Bob\",\"city\":\"Builderland\"}],"
+		" \"out\":[]}");
+	json_object *out;
+
+	assert(bb_compile(&bb, rules) == 0);
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
+
+	out = field(in, "out");
+	assert(json_object_array_length(out) == 2);
+	assert(!strcmp(json_object_get_string(
+		field(json_object_array_get_idx(out, 0), "name")), "Alice"));
+	assert(!strcmp(json_object_get_string(
+		field(json_object_array_get_idx(out, 1), "name")), "Bob"));
+
+	/* le cp qui suit le foreach doit tourner une seule fois : c'est le test du skip */
+	assert(!strcmp(json_object_get_string(field(in, "first_city")), "Wonderland"));
+
+	bb_destroy(&bb);
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 int main(void)
 {
 	test_cp_only();
 	test_cp_and_fallback();
+	test_foreach_ref();
 	return 0;
 }
