@@ -80,6 +80,34 @@ static void test_cp_only(void)
 	json_object_put(in);
 }
 
+static void test_mk_array_and_object(void)
+{
+	struct cbd cbd = {0};
+	json_object *rules = parse(
+		"[[\"mk-array\",  \"$.a\"],"
+		" [\"mk-object\", \"$.b\"],"
+		" [\"mk-object\", \"$.nested.deep\"]]");
+	/* existing values must be overwritten, like the Python implementation */
+	json_object *in = parse("{\"a\":1,\"b\":[2]}");
+
+	fallback_calls = 0;
+	assert(cbd_compile(&cbd, rules) == 0);
+	cbd.unknow_callback = fallback;
+	assert(cbd_run(&cbd, in, NULL, NULL) == 0);
+
+	/* native rules must not go through the unknown-rule callback */
+	assert(fallback_calls == 0);
+	assert(json_object_get_type(field(in, "a")) == json_type_array);
+	assert(json_object_array_length(field(in, "a")) == 0);
+	assert(json_object_get_type(field(in, "b")) == json_type_object);
+	assert(json_object_get_type(field(field(in, "nested"), "deep")) ==
+	       json_type_object);
+
+	cbd_destroy(&cbd);
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 static void test_cp_and_fallback(void)
 {
 	struct cbd cbd = {0};
@@ -217,6 +245,7 @@ static void test_extra_roots_cleared(void)
 int main(void)
 {
 	test_cp_only();
+	test_mk_array_and_object();
 	test_cp_and_fallback();
 	test_foreach_ref();
 	test_foreach_ref_nested();

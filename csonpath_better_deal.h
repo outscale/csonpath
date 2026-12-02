@@ -5,7 +5,9 @@ enum {
 	CBD_CP,
 	CBD_FOREACH_REF,
 	CBD_END,
-	CBD_UNKNOW
+	CBD_UNKNOW,
+	CBD_MK_ARRAY,
+	CBD_MK_OBJECT
 };
 
 enum {
@@ -31,6 +33,7 @@ struct cbd_inst {
 			struct csonpath *path_to_count;	/* path_to_count, ou NULL */
 			int next_inst;
 		} foreach;
+		struct csonpath *mk;	/* CBD_MK_ARRAY / CBD_MK_OBJECT destination */
 		struct {
 			CSONPATH_JSON rules_line;
 		} cbd_unknow;
@@ -78,6 +81,11 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 
 	case CBD_UNKNOW:
 		CSONPATH_REMOVE(ist->cbd_unknow.rules_line);
+		break;
+
+	case CBD_MK_ARRAY:
+	case CBD_MK_OBJECT:
+		csonpath_destroy(ist->mk);
 		break;
 
 	case CBD_BROKEN:
@@ -281,6 +289,22 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;	/* l'inst est dans ilst */
 			/* re-fetch : le body a realloc */
 			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
+		} else if (!strcmp(s, "mk-array") || !strcmp(s, "mk-object")) {
+			struct cbd_inst imk = {
+				.t = !strcmp(s, "mk-array") ? CBD_MK_ARRAY
+							    : CBD_MK_OBJECT
+			};
+
+			CBD_COMPILE_PATH(cbd, imk.mk,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = imk.mk;
+			if (!imk.mk)
+				goto broken;
+			if (cbd_add_inst(cbd, imk) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -432,6 +456,27 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 
 			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
 			ist = cbd->ilst + ist->foreach.next_inst - 1;
+			break;
+		}
+		case CBD_MK_ARRAY:
+		case CBD_MK_OBJECT:
+		{
+			CSONPATH_AUTO CSONPATH_JSON empty =
+				ist->t == CBD_MK_ARRAY ? CSONPATH_NEW_ARRAY()
+						      : CSONPATH_NEW_OBJECT();
+
+			if (!empty) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				return -1;
+			}
+			if (csp_update_or_create(ist->mk, out, empty,
+						 extra_roots) < 0 ||
+			    CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN,
+					ist->t == CBD_MK_ARRAY ? "mk-array failed"
+							      : "mk-object failed");
+				return -1;
+			}
 			break;
 		}
 		case CBD_UNKNOW:
