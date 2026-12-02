@@ -14,6 +14,14 @@
 #endif
 
 /*
+ * Backends with an exception mechanism override this to clear a stale error
+ * before a new sequence of csonpath calls (e.g. Rust's thread-local capture).
+ */
+#ifndef CSONPATH_CLEAR_EXCEPTION
+# define CSONPATH_CLEAR_EXCEPTION() ((void)0)
+#endif
+
+/*
  * Thin wrappers around the csonpath entry points that resolve $1/$2.
  *
  * Each wrapper binds `extra_roots` on the compiled path for the duration of

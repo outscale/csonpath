@@ -147,7 +147,7 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
  */
 #define CBD_COMPILE_PATH(cbd, dst, path)					\
 	do {								\
-		const char *cbd_path_ = (path);				\
+		CSONPATH_CLEANUP_STR const char *cbd_path_ = (path);	\
 									\
 		(dst) = NULL;						\
 		if (!cbd_path_) {					\
@@ -182,7 +182,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 
 	CSONPATH_FOREACH_ARRAY(in, line, idx) {
 		CSONPATH_JSON inst_name;
-		const char *s;
+		CSONPATH_CLEANUP_STR const char *s = NULL;
 
 		if (!CSONPATH_IS_ARRAY(line)) {
 			cbd_fail_rule(cbd, idx, "expected an array");
@@ -282,13 +282,18 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			/* re-fetch : le body a realloc */
 			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
 		} else {
+			/* CSONPATH_INREF must hand back an owned handle: backends
+			 * with refcounts return the same object incremented, the
+			 * Rust backend (no refcount) returns a clone. */
+			CSONPATH_JSON owned = CSONPATH_INREF(line);
+
 			if (cbd_add_inst(cbd, (struct cbd_inst){
 						.t = CBD_UNKNOW,
-						.cbd_unknow.rules_line = line}) < 0) {
+						.cbd_unknow.rules_line = owned}) < 0) {
+				CSONPATH_REMOVE(owned);
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;
 			}
-			CSONPATH_INREF(line);
 		}
 	}
 	if (cbd_add_inst(cbd, (struct cbd_inst){.t = CBD_END}) < 0) {
@@ -453,6 +458,7 @@ static int cbd_run(struct cbd cbd[static 1], CSONPATH_JSON in, CSONPATH_JSON out
 	if (cbd->ilst->t == CBD_BROKEN)
 		return -1;	/* garde l'erreur de compile */
 	cbd_clear_error(cbd);
+	CSONPATH_CLEAR_EXCEPTION();
 	return cbd_run_(cbd, cbd->ilst, in, out, extra_roots);
 }
 
