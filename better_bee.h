@@ -5,7 +5,9 @@ enum {
 	BB_CP,
 	BB_FOREACH_REF,
 	BB_END,
-	BB_UNKNOW
+	BB_UNKNOW,
+	BB_MK_ARRAY,
+	BB_MK_OBJECT
 };
 
 enum {
@@ -31,6 +33,7 @@ struct bb_inst {
 			struct csonpath *path_to_count;	/* path_to_count, ou NULL */
 			int next_inst;
 		} foreach;
+		struct csonpath *mk;	/* BB_MK_ARRAY / BB_MK_OBJECT destination */
 		struct {
 			CSONPATH_JSON rules_line;
 		} bb_unknow;
@@ -78,6 +81,11 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 
 	case BB_UNKNOW:
 		CSONPATH_REMOVE(ist->bb_unknow.rules_line);
+		break;
+
+	case BB_MK_ARRAY:
+	case BB_MK_OBJECT:
+		csonpath_destroy(ist->mk);
 		break;
 
 	case BB_BROKEN:
@@ -281,6 +289,22 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				goto broken;	/* l'inst est dans ilst */
 			/* re-fetch : le body a realloc */
 			bb->ilst[self].foreach.next_inst = (int)bb->ilst_l;
+		} else if (!strcmp(s, "mk-array") || !strcmp(s, "mk-object")) {
+			struct bb_inst imk = {
+				.t = !strcmp(s, "mk-array") ? BB_MK_ARRAY
+							    : BB_MK_OBJECT
+			};
+
+			BB_COMPILE_PATH(bb, imk.mk,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = imk.mk;
+			if (!imk.mk)
+				goto broken;
+			if (bb_add_inst(bb, imk) < 0) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -432,6 +456,27 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 
 			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
 			ist = bb->ilst + ist->foreach.next_inst - 1;
+			break;
+		}
+		case BB_MK_ARRAY:
+		case BB_MK_OBJECT:
+		{
+			CSONPATH_AUTO CSONPATH_JSON empty =
+				ist->t == BB_MK_ARRAY ? CSONPATH_NEW_ARRAY()
+						      : CSONPATH_NEW_OBJECT();
+
+			if (!empty) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				return -1;
+			}
+			if (csp_update_or_create(ist->mk, out, empty,
+						 extra_roots) < 0 ||
+			    CSONPATH_EXCEPTION_OCCURRED()) {
+				bb_fail(bb, BB_ERUN,
+					ist->t == BB_MK_ARRAY ? "mk-array failed"
+							      : "mk-object failed");
+				return -1;
+			}
 			break;
 		}
 		case BB_UNKNOW:

@@ -10,6 +10,8 @@ fn main() {
     println!("cargo:rerun-if-changed=csonpath_rust_backend.h");
     println!("cargo:rerun-if-changed={}", root_dir.join("csonpath.h").display());
     println!("cargo:rerun-if-changed={}", root_dir.join("csonpath_do.h").display());
+    println!("cargo:rerun-if-changed={}", root_dir.join("csonpath_extra_root.h").display());
+    println!("cargo:rerun-if-changed={}", root_dir.join("better_bee.h").display());
 
     cc::Build::new()
         .file("csonpath_rust_backend.c")
