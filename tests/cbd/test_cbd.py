@@ -146,3 +146,47 @@ def test_extra_roots_cleared_between_runs() -> None:
     second = {"nodes": [{"labels": {"name": "b"}}]}
     cbd.run(second)
     assert second["rels"] == [{"labels": {"name": "b"}}]
+
+
+def test_mk_array_and_object_native() -> None:
+    cbd = BetterDeal(
+        [
+            ["mk-array", "$.a"],
+            ["mk-object", "$.b"],
+            ["mk-object", "$.nested.deep"],
+        ]
+    )
+
+    def fallback(line, json_in, json_out, extra_roots) -> None:
+        raise AssertionError(f"mk rule went through the callback: {line}")
+
+    cbd.set_callback(fallback)
+    data: dict = {}
+    cbd.run(data)
+
+    assert data == {"a": [], "b": {}, "nested": {"deep": {}}}
+
+
+def test_mk_array_and_object_overwrite() -> None:
+    cbd = BetterDeal([["mk-array", "$.a"], ["mk-object", "$.b"]])
+    data = {"a": 1, "b": [2]}
+    cbd.run(data)
+    assert data == {"a": [], "b": {}}
+
+
+def test_mk_object_in_foreach_ref() -> None:
+    cbd = BetterDeal([["foreach-ref", "$.items[*]", [["mk-object", "$.out[$1]"]]]])
+    data = {"items": [10, 20]}
+    cbd.run(data)
+    assert data["out"] == [{}, {}]
+
+
+def test_mk_array_bad_path() -> None:
+    with pytest.raises(ValueError, match="unclose union"):
+        BetterDeal([["mk-array", "$.["]])
+
+
+def test_mk_object_non_string_path() -> None:
+    # The Python backend raises before BetterDeal can report its own message.
+    with pytest.raises(TypeError):
+        BetterDeal([["mk-object", 42]])

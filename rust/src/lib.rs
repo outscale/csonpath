@@ -1069,6 +1069,67 @@ mod tests {
     }
 
     #[test]
+    fn test_cbd_mk_array_and_object() {
+        let rules = json!([
+            ["mk-array", "$.a"],
+            ["mk-object", "$.b"],
+            ["mk-object", "$.nested.deep"]
+        ]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({});
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(data, json!({"a": [], "b": {}, "nested": {"deep": {}}}));
+    }
+
+    #[test]
+    fn test_cbd_mk_overwrites_existing() {
+        let rules = json!([["mk-array", "$.a"], ["mk-object", "$.b"]]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({"a": 1, "b": [2]});
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(data, json!({"a": [], "b": {}}));
+    }
+
+    #[test]
+    fn test_cbd_mk_object_in_foreach_ref() {
+        let rules = json!([
+            ["foreach-ref", "$.items[*]", [["mk-object", "$.out[$1]"]]]
+        ]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({"items": [10, 20]});
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(data["out"], json!([{}, {}]));
+    }
+
+    #[test]
+    fn test_cbd_mk_bad_path() {
+        let Err(err) = BetterDeal::new(&json!([["mk-array", "$.["]])) else {
+            panic!("expected a compile error");
+        };
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("unclose union")
+        ));
+    }
+
+    #[test]
+    fn test_cbd_mk_non_string_path() {
+        let Err(err) = BetterDeal::new(&json!([["mk-object", 42]])) else {
+            panic!("expected a compile error");
+        };
+        match err {
+            CsonpathError::CompileError(msg) => assert_eq!(msg, "path must be a string"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
     fn test_cbd_callback_dispatch() {
         let rules = json!([
             ["cp", "$.user.name", "$.name"],
