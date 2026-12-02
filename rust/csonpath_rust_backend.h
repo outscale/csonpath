@@ -15,8 +15,10 @@
 
 /* -- accessor function declarations (defined in Rust) -- */
 extern void  rust_decref(void *obj);
+extern void *rust_incref(void *obj);
 extern void *rust_new_object(void);
 extern void *rust_new_array(void);
+extern void *rust_new_int(long long v);
 extern void  rust_array_append(void *list, void *el);
 extern void  rust_array_append_incref(void *list, void *el);
 extern void  rust_array_clear(void *o);
@@ -80,8 +82,10 @@ static inline void csonpath_cleanup_str(const char **p) {
 
 /* -- lifecycle -- */
 #define CSONPATH_REMOVE(o)              rust_decref(o)
+#define CSONPATH_INREF(o)               rust_incref(o)
 #define CSONPATH_NEW_OBJECT()           rust_new_object()
 #define CSONPATH_NEW_ARRAY()            rust_new_array()
+#define CSONPATH_NEW_INT(n)             rust_new_int((long long)(n))
 #define CSONPATH_ARRAY_APPEND(l, e)     rust_array_append_incref((l), (e))
 #define CSONPATH_ARRAY_CLEAR(o)         rust_array_clear(o)
 #define CSONPATH_OBJ_CLEAR(o)           rust_obj_clear(o)
@@ -107,8 +111,10 @@ struct rust_obj_iter {
     struct rust_array_iter _cpr_arr_it_; \
     size_t _cpr_arr_idx_; \
     rust_array_iter_init(&_cpr_arr_it_, (obj)); \
-    while (rust_array_iter_next(&_cpr_arr_it_, (void **)&(child), &_cpr_arr_idx_) && \
-           (((idx) = _cpr_arr_idx_), 1))
+    for (intptr_t idx = 0; \
+         rust_array_iter_next(&_cpr_arr_it_, (void **)&(child), &_cpr_arr_idx_) && \
+           (((idx) = (intptr_t)_cpr_arr_idx_), 1); \
+         )
 
 #define CSONPATH_FOREACH_OBJ(obj, child, key) \
     struct rust_obj_iter _cpr_obj_it_ _CSONPATH_ITER_CLEANUP(rust_obj_iter_cleanup); \
@@ -176,6 +182,10 @@ struct rust_obj_iter {
  * Capture runtime error messages in Rust instead of printing to stderr.
  * The formatted string is forwarded to rust_log_error(). */
 extern void rust_log_error(const char *msg);
+extern int  rust_error_occurred(void);
+extern void rust_clear_error(void);
+#define CSONPATH_EXCEPTION_OCCURRED() rust_error_occurred()
+#define CSONPATH_CLEAR_EXCEPTION()    rust_clear_error()
 #define CSONPATH_FORMAT_EXCEPTION(args...) do { \
     char _cpr_err_buf[4096]; \
     snprintf(_cpr_err_buf, sizeof(_cpr_err_buf), args); \

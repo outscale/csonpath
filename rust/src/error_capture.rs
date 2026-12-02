@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::ffi::CStr;
+use std::ffi::{c_int, CStr};
 use std::os::raw::c_char;
 
 thread_local! {
@@ -27,6 +27,18 @@ pub fn last_error() -> Option<String> {
             Some(s)
         }
     })
+}
+
+/// FFI: non-zero when a runtime error was captured since the last clear.
+#[no_mangle]
+pub extern "C" fn rust_error_occurred() -> c_int {
+    LAST_ERROR.with(|err| if err.borrow().is_empty() { 0 } else { 1 })
+}
+
+/// FFI: consume the captured runtime error.
+#[no_mangle]
+pub extern "C" fn rust_clear_error() {
+    LAST_ERROR.with(|err| err.borrow_mut().clear());
 }
 
 /// Clears the last captured runtime error.

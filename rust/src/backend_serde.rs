@@ -8,10 +8,13 @@ use crate::ffi::CsonpathChildInfo;
 const CSONPATH_MAX_ARRAY_PAD: usize = 1 << 16;
 
 #[cfg(test)]
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::cell::Cell;
 
+/* Thread-local: parallel tests (notably BetterBee) also call rust_get_str. */
 #[cfg(test)]
-pub static ALLOC_COUNT: AtomicIsize = AtomicIsize::new(0);
+thread_local! {
+    pub static ALLOC_COUNT: Cell<isize> = const { Cell::new(0) };
+}
 
 /* ===================================================================== */
 /*  Lifecycle & memory                                                   */
@@ -22,6 +25,22 @@ pub extern "C" fn rust_decref(obj: *mut Value) {
     if !obj.is_null() {
         unsafe { let _ = Box::from_raw(obj); }
     }
+}
+
+/* The Rust backend owns values through Box (no refcount).  CSONPATH_INREF
+ * therefore yields a deep clone, matching the "new owned handle" contract
+ * of the refcounted backends. */
+#[no_mangle]
+pub extern "C" fn rust_incref(obj: *mut Value) -> *mut Value {
+    if obj.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { Box::into_raw(Box::new((*obj).clone())) }
+}
+
+#[no_mangle]
+pub extern "C" fn rust_new_int(v: i64) -> *mut Value {
+    Box::into_raw(Box::new(Value::Number(v.into())))
 }
 
 #[no_mangle]
@@ -187,7 +206,7 @@ pub extern "C" fn rust_get_str(o: *mut Value) -> *const c_char {
             let c = CString::new(head).unwrap();
             let p = c.as_ptr();
             #[cfg(test)]
-            ALLOC_COUNT.fetch_add(1, Ordering::SeqCst);
+            ALLOC_COUNT.with(|c| c.set(c.get() + 1));
             std::mem::forget(c);
             p
         } else {
@@ -201,7 +220,7 @@ pub extern "C" fn rust_free_str(s: *const c_char) {
     if !s.is_null() {
         unsafe {
             #[cfg(test)]
-            ALLOC_COUNT.fetch_sub(1, Ordering::SeqCst);
+            ALLOC_COUNT.with(|c| c.set(c.get() - 1));
             let _ = CString::from_raw(s as *mut c_char);
         }
     }
@@ -395,7 +414,9 @@ pub extern "C" fn rust_append_at_int(arr: *mut Value, idx: c_int, el: *mut Value
                 } else {
                     a[i] = *Box::from_raw(el);
                 }
-                0
+                /* Success is 1, like the json-c and Python backends:
+                 * update_or_create() forwards this value to the caller. */
+                1
             }
             Value::Object(ref mut m) => {
                 let key = idx.to_string();
@@ -404,7 +425,7 @@ pub extern "C" fn rust_append_at_int(arr: *mut Value, idx: c_int, el: *mut Value
                 } else {
                     m.insert(key, *Box::from_raw(el));
                 }
-                0
+                1
             }
             _ => -1,
         }
@@ -422,7 +443,7 @@ pub extern "C" fn rust_append_at_str(arr: *mut Value, key: *const c_char, el: *m
             } else {
                 m.insert(k, *Box::from_raw(el));
             }
-            0
+            1
         } else {
             -1
         }
@@ -467,31 +488,34 @@ pub extern "C" fn rust_call_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::Ordering;
+
+    fn alloc_count() -> isize {
+        ALLOC_COUNT.with(|c| c.get())
+    }
 
     #[test]
     fn test_get_str_no_leak() {
-        ALLOC_COUNT.store(0, Ordering::SeqCst);
+        ALLOC_COUNT.with(|c| c.set(0));
         let v = Box::into_raw(Box::new(Value::String("hello world".into())));
         unsafe {
-            let before = ALLOC_COUNT.load(Ordering::SeqCst);
+            let before = alloc_count();
             let p1 = rust_get_str(v);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before + 1);
+            assert_eq!(alloc_count(), before + 1);
             let p2 = rust_get_str(v);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before + 2);
+            assert_eq!(alloc_count(), before + 2);
             let p3 = rust_get_str(v);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before + 3);
+            assert_eq!(alloc_count(), before + 3);
 
             assert!(!p1.is_null());
             assert!(!p2.is_null());
             assert!(!p3.is_null());
 
             rust_free_str(p1);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before + 2);
+            assert_eq!(alloc_count(), before + 2);
             rust_free_str(p2);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before + 1);
+            assert_eq!(alloc_count(), before + 1);
             rust_free_str(p3);
-            assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), before);
+            assert_eq!(alloc_count(), before);
 
             let _ = Box::from_raw(v);
         }

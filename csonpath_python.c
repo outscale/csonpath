@@ -14,7 +14,9 @@
 
 #define CSONPATH_REMOVE(o) Py_XDECREF(o)
 
-#define CSONPATH_INREF(o) Py_INCREF(o)
+/* Return the object so callers can store the owned handle directly
+ * (BetterBee does this); Py_INCREF itself yields void. */
+#define CSONPATH_INREF(o) (Py_INCREF(o), (o))
 
 #define CSONPATH_NEW_OBJECT() PyDict_New()
 

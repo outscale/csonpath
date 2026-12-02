@@ -6,6 +6,7 @@ pub mod backend_serde;
 pub use error_capture::{clear_last_error, last_error};
 
 use std::ffi::{c_int, c_void, CStr, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use ffi::*;
 use serde_json::Value;
 use error::CsonpathError;
@@ -19,6 +20,14 @@ pub const CSONPATH_CHILD_STR: c_int = 2;
 pub const CSONPATH_AUTO_ROOT: c_int = 1;
 pub const CSONPATH_NO_DESTROY: c_int = 1 << 1;
 pub const CSONPATH_RETURN_EMPTY_ARRAY: c_int = 1 << 2;
+
+/* BetterBee error kinds (enum bb_err in better_bee.h). */
+pub const BB_EOK: c_int = 0;
+pub const BB_ENOMEM: c_int = 1;
+pub const BB_ERULES: c_int = 2;
+pub const BB_EPATH: c_int = 3;
+pub const BB_ERUN: c_int = 4;
+pub const BB_ECALLBACK: c_int = 5;
 
 impl CsonpathChildInfo {
     pub fn is_none(&self) -> bool {
@@ -378,6 +387,179 @@ impl CsonPathBuilder {
     }
 }
 
+/// Context passed to a BetterBee unknown-rule callback.
+///
+/// `input` is a raw pointer because the program may run in place (`out`
+/// aliases `in`); use [`input_ref`](Self::input_ref) to read it when it is a
+/// distinct value, like `CallbackContext::parent_ref`.
+pub struct BetterBeeCallbackContext<'a> {
+    pub line: &'a Value,
+    input: *const Value,
+    pub output: &'a mut Value,
+    pub extra_roots: Option<&'a Value>,
+}
+
+impl<'a> BetterBeeCallbackContext<'a> {
+    /// `None` when `out` aliases `in` (in-place run).
+    pub fn input_ref(&self) -> Option<&Value> {
+        if self.input == self.output as *const Value {
+            None
+        } else {
+            unsafe { Some(&*self.input) }
+        }
+    }
+}
+
+type BetterBeeCallback =
+    Box<dyn for<'a> FnMut(BetterBeeCallbackContext<'a>) -> Result<(), CsonpathError>>;
+
+struct BetterBeeCallbackState {
+    f: BetterBeeCallback,
+    error: Option<CsonpathError>,
+}
+
+extern "C" fn better_bee_callback_trampoline(
+    udata: *mut c_void,
+    line: *mut c_void,
+    input: *mut c_void,
+    output: *mut c_void,
+    extra_roots: *mut c_void,
+) -> c_int {
+    unsafe {
+        let state = &mut *(udata as *mut BetterBeeCallbackState);
+        let context = BetterBeeCallbackContext {
+            line: &*(line as *const Value),
+            input: input as *const Value,
+            output: &mut *(output as *mut Value),
+            extra_roots: if extra_roots.is_null() {
+                None
+            } else {
+                Some(&*(extra_roots as *const Value))
+            },
+        };
+        match catch_unwind(AssertUnwindSafe(|| (state.f)(context))) {
+            Ok(Ok(())) => 0,
+            Ok(Err(e)) => {
+                state.error = Some(e);
+                -1
+            }
+            Err(_) => -1,
+        }
+    }
+}
+
+fn better_bee_error(raw: *mut c_void) -> CsonpathError {
+    unsafe {
+        let kind = bb_rs_errno(raw);
+        let message = CStr::from_ptr(bb_rs_error(raw)).to_string_lossy().into_owned();
+        match kind {
+            BB_ERULES | BB_EPATH => CsonpathError::CompileError(message),
+            _ => CsonpathError::RuntimeError(message),
+        }
+    }
+}
+
+/// Compiled BetterBee program (the C port of the CDJ rule engine).
+pub struct BetterBee {
+    raw: *mut c_void,
+    callback: Option<Box<BetterBeeCallbackState>>,
+}
+
+impl BetterBee {
+    pub fn new(rules: &Value) -> Result<Self, CsonpathError> {
+        let bb = Self::new_lenient(rules);
+        if let Some(err) = bb.compile_error() {
+            return Err(err);
+        }
+        Ok(bb)
+    }
+
+    pub fn new_lenient(rules: &Value) -> Self {
+        let raw = unsafe { bb_rs_new(rules as *const Value as *mut c_void) };
+        BetterBee { raw, callback: None }
+    }
+
+    pub fn compile_error(&self) -> Option<CsonpathError> {
+        if self.raw.is_null() {
+            return Some(CsonpathError::RuntimeError("out of memory".into()));
+        }
+        let kind = unsafe { bb_rs_errno(self.raw) };
+        if kind == BB_EOK {
+            None
+        } else {
+            Some(better_bee_error(self.raw))
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.compile_error().is_none()
+    }
+
+    pub fn set_callback<F>(&mut self, f: F)
+    where
+        F: for<'a> FnMut(BetterBeeCallbackContext<'a>) -> Result<(), CsonpathError> + 'static,
+    {
+        let state = Box::new(BetterBeeCallbackState {
+            f: Box::new(f),
+            error: None,
+        });
+        let ptr = &*state as *const BetterBeeCallbackState as *mut c_void;
+        self.callback = Some(state);
+        if !self.raw.is_null() {
+            unsafe {
+                bb_rs_set_callback(self.raw, Some(better_bee_callback_trampoline), ptr);
+            }
+        }
+    }
+
+    pub fn run(&mut self, input: &mut Value) -> Result<(), CsonpathError> {
+        self.run_with(input, None, None)
+    }
+
+    pub fn run_with(
+        &mut self,
+        input: &mut Value,
+        out: Option<&mut Value>,
+        extra_roots: Option<&Value>,
+    ) -> Result<(), CsonpathError> {
+        if self.raw.is_null() {
+            return Err(CsonpathError::RuntimeError("out of memory".into()));
+        }
+        if let Some(state) = self.callback.as_mut() {
+            state.error = None;
+        }
+        let out_ptr = out.map_or(input as *mut Value, |o| o as *mut Value);
+        let extra_ptr = extra_roots
+            .map_or(std::ptr::null_mut(), |v| v as *const Value as *mut c_void);
+        let rc = unsafe {
+            bb_rs_run(
+                self.raw,
+                input as *mut Value as *mut c_void,
+                out_ptr as *mut c_void,
+                extra_ptr,
+            )
+        };
+        if let Some(state) = self.callback.as_mut() {
+            if let Some(err) = state.error.take() {
+                return Err(err);
+            }
+        }
+        if rc < 0 {
+            return Err(better_bee_error(self.raw));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for BetterBee {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { bb_rs_destroy(self.raw) };
+        }
+        self.callback = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,7 +643,7 @@ mod tests {
         let mut data = json!({"a": {"b": 1}});
         let cp = CsonPath::new("$.a.b").unwrap();
         let count = cp.update_or_create(&mut data, json!(42)).unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
         assert_eq!(data["a"]["b"], json!(42));
     }
 
@@ -474,7 +656,7 @@ mod tests {
         let mut data = json!({});
         let cp = CsonPath::new("$.a.b.c").unwrap();
         let count = cp.update_or_create(&mut data, json!(42)).unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
         assert_eq!(data, json!({"a": {"b": {"c": 42}}}));
     }
 
@@ -483,7 +665,7 @@ mod tests {
         let mut data = json!({});
         let cp = CsonPath::new("$.a.b").unwrap();
         let count = cp.update_or_create(&mut data, json!(42)).unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
         assert_eq!(data, json!({"a": {"b": 42}}));
     }
 
@@ -494,7 +676,7 @@ mod tests {
         let mut data = json!({"a": [1, 2, 3]});
         let cp = CsonPath::new("$.a[5].b").unwrap();
         let count = cp.update_or_create(&mut data, json!(42)).unwrap();
-        assert_eq!(count, 0);
+        assert_eq!(count, 1);
         assert_eq!(data["a"], json!([1, 2, 3, null, null, {"b": 42}]));
     }
 
@@ -804,5 +986,224 @@ mod tests {
         });
         let cp = CsonPath::new("$.aaaRefresh[\"$\"].outCookie").unwrap();
         assert_eq!(cp.find_first(&data).unwrap(), Some(json!("abc123")));
+    }
+
+    /* ---- BetterBee (C port of the CDJ rule engine) ---- */
+
+    #[test]
+    fn test_bb_cp_only() {
+        let rules = json!([
+            ["cp", "$.a.b", "$.copied"],
+            ["cp", "$.list[0]", "$.first"],
+            ["cp", "$.list[2]", "$.last"]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        let mut data = json!({"a": {"b": 42}, "list": [7, 8, 9]});
+
+        bb.run(&mut data).unwrap();
+
+        assert_eq!(data["copied"], json!(42));
+        assert_eq!(data["first"], json!(7));
+        assert_eq!(data["last"], json!(9));
+        assert_eq!(data["a"]["b"], json!(42));
+        assert_eq!(data["list"], json!([7, 8, 9]));
+    }
+
+    #[test]
+    fn test_bb_foreach_ref() {
+        let rules = json!([
+            ["foreach-ref", "$.items[*]",
+                [["cp", "$2.name", "$.out[$1].name"]]],
+            ["cp", "$.items[0].city", "$.first_city"]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        let mut data = json!({
+            "items": [
+                {"name": "Alice", "city": "Wonderland"},
+                {"name": "Bob", "city": "Builderland"}
+            ],
+            "out": []
+        });
+
+        bb.run(&mut data).unwrap();
+
+        assert_eq!(data["out"], json!([{"name": "Alice"}, {"name": "Bob"}]));
+        /* the cp after the foreach runs only once (skip test) */
+        assert_eq!(data["first_city"], json!("Wonderland"));
+    }
+
+    #[test]
+    fn test_bb_foreach_ref_nested() {
+        let rules = json!([
+            ["foreach-ref", "$.groups[*]",
+                [["foreach-ref", "$2.items[*]",
+                    [["cp", "$2", "$.flat[$1]"]]]]]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        let mut data = json!({
+            "groups": [{"items": [10, 20]}, {"items": [30]}],
+            "flat": []
+        });
+
+        bb.run(&mut data).unwrap();
+
+        assert_eq!(data["flat"], json!([30, 20]));
+    }
+
+    #[test]
+    fn test_bb_program_is_reusable() {
+        let rules = json!([
+            ["foreach-ref", "$.nodes[*]",
+                [["cp", "$2.labels", "$.rels[$1].labels"]], "$.rels"]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+
+        let mut first = json!({"nodes": [{"labels": {"name": "a"}}]});
+        bb.run(&mut first).unwrap();
+        assert_eq!(first["rels"][0]["labels"]["name"], json!("a"));
+
+        /* compiled paths must not keep $1/$2 from the previous run */
+        let mut second = json!({"nodes": [{"labels": {"name": "b"}}]});
+        bb.run(&mut second).unwrap();
+        assert_eq!(second["rels"], json!([{"labels": {"name": "b"}}]));
+    }
+
+    #[test]
+    fn test_bb_callback_dispatch() {
+        let rules = json!([
+            ["cp", "$.user.name", "$.name"],
+            ["set", "$.greeting", "hello"],
+            ["cp", "$.user.age", "$.age"],
+            ["set", "$.role", "admin"],
+            ["set", "$.count", 3]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+
+        bb.set_callback(|ctx: BetterBeeCallbackContext<'_>| {
+            let line = ctx.line;
+            if line[0].as_str() == Some("set") {
+                /* out is a distinct document: input is readable */
+                assert_eq!(
+                    ctx.input_ref().map(|v| v["user"]["name"].clone()),
+                    Some(json!("alice"))
+                );
+                let path = line[1].as_str().unwrap();
+                let cp = CsonPath::new(path)?;
+                cp.update_or_create(ctx.output, line[2].clone())?;
+            }
+            Ok(())
+        });
+
+        let mut input = json!({"user": {"name": "alice", "age": 30}});
+        let mut output = json!({});
+        bb.run_with(&mut input, Some(&mut output), None).unwrap();
+
+        assert_eq!(output["name"], json!("alice"));
+        assert_eq!(output["age"], json!(30));
+        assert_eq!(output["greeting"], json!("hello"));
+        assert_eq!(output["role"], json!("admin"));
+        assert_eq!(output["count"], json!(3));
+        /* cp reads in, the callback writes out */
+        assert!(input.get("name").is_none());
+        assert!(input.get("age").is_none());
+    }
+
+    #[test]
+    fn test_bb_error_bad_path() {
+        let rules = json!([["cp", "$.[", "$.b"]]);
+        let Err(err) = BetterBee::new(&rules) else {
+            panic!("expected a compile error");
+        };
+        match err {
+            CsonpathError::CompileError(msg) => {
+                assert!(msg.contains("unclose union"), "unexpected message: {msg}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_bb_error_rules_must_be_array() {
+        let Err(err) = BetterBee::new(&json!({"not": "an array"})) else {
+            panic!("expected a compile error");
+        };
+        match err {
+            CsonpathError::CompileError(msg) => assert_eq!(msg, "rules must be an array"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_bb_error_empty_cp_sources() {
+        let Err(err) = BetterBee::new(&json!([["cp", [], "$.b"]])) else {
+            panic!("expected a compile error");
+        };
+        match err {
+            CsonpathError::CompileError(msg) => {
+                assert!(msg.contains("source list is empty"), "unexpected message: {msg}");
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_bb_error_non_string_path() {
+        let Err(err) = BetterBee::new(&json!([["cp", "$.a", 42]])) else {
+            panic!("expected a compile error");
+        };
+        match err {
+            CsonpathError::CompileError(msg) => assert_eq!(msg, "path must be a string"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_bb_broken_program_stays_broken() {
+        let rules = json!([["cp", "$.[", "$.b"]]);
+        let mut bb = BetterBee::new_lenient(&rules);
+        assert!(bb.compile_error().is_some());
+
+        /* BB_BROKEN guard: run must not touch the document and must keep
+         * the compile error instead of clearing it. */
+        let mut data = json!({"a": {"b": 1}});
+        let err = bb.run(&mut data).unwrap_err();
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("unclose union")
+        ));
+        assert_eq!(data, json!({"a": {"b": 1}}));
+    }
+
+    #[test]
+    fn test_bb_callback_in_place() {
+        let rules = json!([["mark", "$.x"]]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        bb.set_callback(|ctx: BetterBeeCallbackContext<'_>| {
+            /* in-place run: out aliases in, so input_ref is None */
+            assert!(ctx.input_ref().is_none());
+            assert_eq!(ctx.line[0], json!("mark"));
+            ctx.output["touched"] = json!(true);
+            Ok(())
+        });
+
+        let mut data = json!({"x": 1});
+        bb.run(&mut data).unwrap();
+        assert_eq!(data, json!({"x": 1, "touched": true}));
+    }
+
+    #[test]
+    fn test_bb_callback_failure() {
+        let rules = json!([["set", "$.a", 1]]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        bb.set_callback(|_: BetterBeeCallbackContext<'_>| {
+            Err(CsonpathError::RuntimeError("callback nope".into()))
+        });
+
+        let mut data = json!({});
+        let err = bb.run(&mut data).unwrap_err();
+        assert!(matches!(
+            err,
+            CsonpathError::RuntimeError(ref msg) if msg == "callback nope"
+        ));
     }
 }

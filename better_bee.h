@@ -147,7 +147,7 @@ static void bb_fail_rule(struct better_bee bb[static 1], intptr_t idx, const cha
  */
 #define BB_COMPILE_PATH(bb, dst, path)					\
 	do {								\
-		const char *bb_path_ = (path);				\
+		CSONPATH_CLEANUP_STR const char *bb_path_ = (path);	\
 									\
 		(dst) = NULL;						\
 		if (!bb_path_) {					\
@@ -182,7 +182,7 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 
 	CSONPATH_FOREACH_ARRAY(in, line, idx) {
 		CSONPATH_JSON inst_name;
-		const char *s;
+		CSONPATH_CLEANUP_STR const char *s = NULL;
 
 		if (!CSONPATH_IS_ARRAY(line)) {
 			bb_fail_rule(bb, idx, "expected an array");
@@ -282,13 +282,18 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 			/* re-fetch : le body a realloc */
 			bb->ilst[self].foreach.next_inst = (int)bb->ilst_l;
 		} else {
+			/* CSONPATH_INREF must hand back an owned handle: backends
+			 * with refcounts return the same object incremented, the
+			 * Rust backend (no refcount) returns a clone. */
+			CSONPATH_JSON owned = CSONPATH_INREF(line);
+
 			if (bb_add_inst(bb, (struct bb_inst){
 						.t = BB_UNKNOW,
-						.bb_unknow.rules_line = line}) < 0) {
+						.bb_unknow.rules_line = owned}) < 0) {
+				CSONPATH_REMOVE(owned);
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;
 			}
-			CSONPATH_INREF(line);
 		}
 	}
 	if (bb_add_inst(bb, (struct bb_inst){.t = BB_END}) < 0) {
@@ -453,6 +458,7 @@ static int bb_run(struct better_bee bb[static 1], CSONPATH_JSON in, CSONPATH_JSO
 	if (bb->ilst->t == BB_BROKEN)
 		return -1;	/* garde l'erreur de compile */
 	bb_clear_error(bb);
+	CSONPATH_CLEAR_EXCEPTION();
 	return bb_run_(bb, bb->ilst, in, out, extra_roots);
 }
 

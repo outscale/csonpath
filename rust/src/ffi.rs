@@ -51,3 +51,29 @@ extern "C" {
         udata: *mut c_void,
     ) -> c_int;
 }
+
+pub type BbCallbackFn = extern "C" fn(
+    udata: *mut c_void,
+    line: *mut c_void,
+    input: *mut c_void,
+    output: *mut c_void,
+    extra_roots: *mut c_void,
+) -> c_int;
+
+extern "C" {
+    pub fn bb_rs_new(rules: *mut c_void) -> *mut c_void;
+    pub fn bb_rs_errno(handle: *mut c_void) -> c_int;
+    pub fn bb_rs_error(handle: *mut c_void) -> *const c_char;
+    pub fn bb_rs_run(
+        handle: *mut c_void,
+        input: *mut c_void,
+        output: *mut c_void,
+        extra_roots: *mut c_void,
+    ) -> c_int;
+    pub fn bb_rs_set_callback(
+        handle: *mut c_void,
+        cb: Option<BbCallbackFn>,
+        udata: *mut c_void,
+    );
+    pub fn bb_rs_destroy(handle: *mut c_void);
+}
