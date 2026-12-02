@@ -51,3 +51,29 @@ extern "C" {
         udata: *mut c_void,
     ) -> c_int;
 }
+
+pub type CbdCallbackFn = extern "C" fn(
+    udata: *mut c_void,
+    line: *mut c_void,
+    input: *mut c_void,
+    output: *mut c_void,
+    extra_roots: *mut c_void,
+) -> c_int;
+
+extern "C" {
+    pub fn cbd_rs_new(rules: *mut c_void) -> *mut c_void;
+    pub fn cbd_rs_errno(handle: *mut c_void) -> c_int;
+    pub fn cbd_rs_error(handle: *mut c_void) -> *const c_char;
+    pub fn cbd_rs_run(
+        handle: *mut c_void,
+        input: *mut c_void,
+        output: *mut c_void,
+        extra_roots: *mut c_void,
+    ) -> c_int;
+    pub fn cbd_rs_set_callback(
+        handle: *mut c_void,
+        cb: Option<CbdCallbackFn>,
+        udata: *mut c_void,
+    );
+    pub fn cbd_rs_destroy(handle: *mut c_void);
+}
