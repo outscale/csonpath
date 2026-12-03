@@ -7,7 +7,8 @@ enum {
 	BB_END,
 	BB_UNKNOW,
 	BB_MK_ARRAY,
-	BB_MK_OBJECT
+	BB_MK_OBJECT,
+	BB_SET
 };
 
 enum {
@@ -34,6 +35,10 @@ struct bb_inst {
 			int next_inst;
 		} foreach;
 		struct csonpath *mk;	/* BB_MK_ARRAY / BB_MK_OBJECT destination */
+		struct {
+			CSONPATH_JSON value;	/* owned constant from the rule */
+			struct csonpath *dst;
+		} set;
 		struct {
 			CSONPATH_JSON rules_line;
 		} bb_unknow;
@@ -86,6 +91,11 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 	case BB_MK_ARRAY:
 	case BB_MK_OBJECT:
 		csonpath_destroy(ist->mk);
+		break;
+
+	case BB_SET:
+		csonpath_destroy(ist->set.dst);
+		CSONPATH_REMOVE(ist->set.value);
 		break;
 
 	case BB_BROKEN:
@@ -305,6 +315,27 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				goto broken;	/* to_destroy still owns dst */
 			}
 			to_destroy = NULL;
+		} else if (!strcmp(s, "set") || !strcmp(s, "change-val")) {
+			struct bb_inst iset = {.t = BB_SET};
+
+			if (CSONPATH_ARRAY_LENGTH(line) < 3) {
+				bb_fail_rule(bb, idx, "set needs a value");
+				goto broken;
+			}
+			BB_COMPILE_PATH(bb, iset.set.dst,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = iset.set.dst;
+			if (!iset.set.dst)
+				goto broken;
+			/* Owned constant: the rule tree does not have to outlive
+			 * the program, and update_or_create() only borrows it. */
+			iset.set.value = CSONPATH_INREF(CSONPATH_AT(line, 2));
+			if (bb_add_inst(bb, iset) < 0) {
+				CSONPATH_REMOVE(iset.set.value);
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -479,6 +510,14 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 			}
 			break;
 		}
+		case BB_SET:
+			if (csp_update_or_create(ist->set.dst, out, ist->set.value,
+						 extra_roots) < 0 ||
+			    CSONPATH_EXCEPTION_OCCURRED()) {
+				bb_fail(bb, BB_ERUN, "set failed");
+				return -1;
+			}
+			break;
 		case BB_UNKNOW:
 			if (bb->unknow_callback &&
 			    bb->unknow_callback(bb, ist->bb_unknow.rules_line,

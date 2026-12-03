@@ -23,7 +23,7 @@ static int fallback(struct better_bee *nope, CSONPATH_JSON line, CSONPATH_JSON i
 
 	fallback_calls++;
 
-	if (!strcmp(CSONPATH_GET_STR(cmd), "set")) {
+	if (!strcmp(CSONPATH_GET_STR(cmd), "custom")) {
 		struct csonpath *p;
 
 		assert(val);
@@ -108,6 +108,36 @@ static void test_mk_array_and_object(void)
 	json_object_put(in);
 }
 
+static void test_set_values(void)
+{
+	struct better_bee bb = {0};
+	json_object *rules = parse(
+		"[[\"set\", \"$.s\", \"hi\"],"
+		" [\"set\", \"$.n\", 3],"
+		" [\"set\", \"$.b\", true],"
+		" [\"set\", \"$.o\", {\"a\":1}],"
+		" [\"set\", \"$.a\", [1,2]],"
+		" [\"change-val\", \"$.alias\", \"x\"]]");
+	json_object *in = parse("{}");
+
+	fallback_calls = 0;
+	assert(bb_compile(&bb, rules) == 0);
+	bb.unknow_callback = fallback;
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
+
+	assert(fallback_calls == 0);
+	assert(!strcmp(json_object_get_string(field(in, "s")), "hi"));
+	assert(json_object_get_int(field(in, "n")) == 3);
+	assert(json_object_get_boolean(field(in, "b")) == 1);
+	assert(json_object_get_int(field(field(in, "o"), "a")) == 1);
+	assert(json_object_array_length(field(in, "a")) == 2);
+	assert(!strcmp(json_object_get_string(field(in, "alias")), "x"));
+
+	bb_destroy(&bb);
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 static void test_cp_and_fallback(void)
 {
 	struct better_bee bb = {0};
@@ -115,7 +145,7 @@ static void test_cp_and_fallback(void)
 		"[[\"cp\",  \"$.user.name\", \"$.name\"],"
 		" [\"set\", \"$.greeting\",  \"hello\"],"
 		" [\"cp\",  \"$.user.age\",  \"$.age\"],"
-		" [\"set\", \"$.role\",      \"admin\"],"
+		" [\"custom\", \"$.role\",   \"admin\"],"
 		" [\"set\", \"$.count\",     3]]");
 	json_object *in  = parse("{\"user\":{\"name\":\"alice\",\"age\":30}}");
 	json_object *out = parse("{}");
@@ -130,8 +160,8 @@ static void test_cp_and_fallback(void)
 
 	assert(bb_run(&bb, in, out, NULL) == 0);
 
-	assert(fallback_calls == 3);
-	assert(sets_applied == 3);
+	assert(fallback_calls == 1);
+	assert(sets_applied == 1);
 
 	assert(!strcmp(json_object_get_string(field(out, "name")), "alice"));
 	assert(json_object_get_int(field(out, "age")) == 30);
@@ -139,7 +169,7 @@ static void test_cp_and_fallback(void)
 	assert(!strcmp(json_object_get_string(field(out, "role")), "admin"));
 	assert(json_object_get_int(field(out, "count")) == 3);
 
-	/* les cp lisent in, le fallback écrit out : in ne bouge pas */
+	/* cp/set natifs et le fallback écrivent out : in ne bouge pas */
 	assert(has(in, "user"));
 	assert(!has(in, "name"));
 	assert(!has(in, "age"));
@@ -246,6 +276,7 @@ int main(void)
 {
 	test_cp_only();
 	test_mk_array_and_object();
+	test_set_values();
 	test_cp_and_fallback();
 	test_foreach_ref();
 	test_foreach_ref_nested();

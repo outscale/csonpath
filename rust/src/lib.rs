@@ -1130,19 +1130,94 @@ mod tests {
     }
 
     #[test]
+    fn test_bb_set_native() {
+        let rules = json!([
+            ["set", "$.greeting", "hello"],
+            ["set", "$.count", 3],
+            ["set", "$.enabled", true],
+            ["set", "$.nothing", null],
+            ["change-val", "$.nested", {"k": [1, 2]}]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        let mut data = json!({});
+
+        bb.run(&mut data).unwrap();
+
+        assert_eq!(
+            data,
+            json!({
+                "greeting": "hello",
+                "count": 3,
+                "enabled": true,
+                "nothing": null,
+                "nested": {"k": [1, 2]}
+            })
+        );
+    }
+
+    #[test]
+    fn test_bb_set_is_reusable() {
+        let rules = json!([["set", "$.status", "active"]]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+
+        let mut first = json!({});
+        bb.run(&mut first).unwrap();
+        let mut second = json!({"keep": 1});
+        bb.run(&mut second).unwrap();
+
+        assert_eq!(first, json!({"status": "active"}));
+        assert_eq!(second, json!({"keep": 1, "status": "active"}));
+    }
+
+    #[test]
+    fn test_bb_set_under_foreach_ref() {
+        let rules = json!([
+            ["foreach-ref", "$.items[*]", [["set", "$.out[$1]", "x"]]]
+        ]);
+        let mut bb = BetterBee::new(&rules).unwrap();
+        let mut data = json!({"items": [{"value": 10}, {"value": 20}]});
+
+        bb.run(&mut data).unwrap();
+
+        assert_eq!(data["out"], json!(["x", "x"]));
+    }
+
+    #[test]
+    fn test_bb_set_bad_path() {
+        let Err(err) = BetterBee::new(&json!([["set", "$.[", 1]])) else {
+            panic!("expected a compile error");
+        };
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("unclose union")
+        ));
+    }
+
+    #[test]
+    fn test_bb_set_missing_value() {
+        let Err(err) = BetterBee::new(&json!([["set", "$.a"]])) else {
+            panic!("expected a compile error");
+        };
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("set needs a value")
+        ));
+    }
+
+    #[test]
     fn test_bb_callback_dispatch() {
         let rules = json!([
             ["cp", "$.user.name", "$.name"],
             ["set", "$.greeting", "hello"],
             ["cp", "$.user.age", "$.age"],
-            ["set", "$.role", "admin"],
+            ["custom", "$.role", "admin"],
             ["set", "$.count", 3]
         ]);
         let mut bb = BetterBee::new(&rules).unwrap();
 
         bb.set_callback(|ctx: BetterBeeCallbackContext<'_>| {
             let line = ctx.line;
-            if line[0].as_str() == Some("set") {
+            if line[0].as_str() == Some("custom") {
                 /* out is a distinct document: input is readable */
                 assert_eq!(
                     ctx.input_ref().map(|v| v["user"]["name"].clone()),
@@ -1254,7 +1329,7 @@ mod tests {
 
     #[test]
     fn test_bb_callback_failure() {
-        let rules = json!([["set", "$.a", 1]]);
+        let rules = json!([["mark", "$.a", 1]]);
         let mut bb = BetterBee::new(&rules).unwrap();
         bb.set_callback(|_: BetterBeeCallbackContext<'_>| {
             Err(CsonpathError::RuntimeError("callback nope".into()))

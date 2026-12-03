@@ -30,7 +30,7 @@ def test_cp_and_fallback() -> None:
             ["cp", "$.user.name", "$.name"],
             ["set", "$.greeting", "hello"],
             ["cp", "$.user.age", "$.age"],
-            ["set", "$.role", "admin"],
+            ["custom", "$.role", "admin"],
             ["set", "$.count", 3],
         ]
     )
@@ -39,25 +39,86 @@ def test_cp_and_fallback() -> None:
 
     def fallback(line, json_in, json_out, extra_roots) -> None:
         calls.append(line[0])
-        assert line[0] == "set"
+        assert line[0] == "custom"
         csonpath.CsonPath(line[1]).update_or_create(json_out, line[2])
 
-        bb.set_callback(fallback)
+    bb.set_callback(fallback)
 
-        json_in = {"user": {"name": "alice", "age": 30}}
-        json_out: dict = {}
+    json_in = {"user": {"name": "alice", "age": 30}}
+    json_out: dict = {}
 
-        bb.run(json_in, json_out)
+    bb.run(json_in, json_out)
 
-        assert calls == ["set", "set", "set"]
-        assert json_out == {
-            "name": "alice",
-            "age": 30,
-            "greeting": "hello",
-            "role": "admin",
-            "count": 3,
+    assert calls == ["custom"]
+    assert json_out == {
+        "name": "alice",
+        "age": 30,
+        "greeting": "hello",
+        "role": "admin",
+        "count": 3,
     }
-        assert json_in == {"user": {"name": "alice", "age": 30}}
+    assert json_in == {"user": {"name": "alice", "age": 30}}
+
+
+def test_set_native_values() -> None:
+    bb = BetterBee(
+        [
+            ["set", "$.greeting", "hello"],
+            ["set", "$.count", 3],
+            ["set", "$.enabled", True],
+            ["set", "$.nothing", None],
+            ["change-val", "$.nested", {"k": [1, 2]}],
+        ]
+    )
+
+    calls: list[str] = []
+
+    def fallback(line, json_in, json_out, extra_roots) -> None:
+        calls.append(line[0])
+
+    bb.set_callback(fallback)
+    data: dict = {}
+    bb.run(data)
+
+    assert calls == []
+    assert data == {
+        "greeting": "hello",
+        "count": 3,
+        "enabled": True,
+        "nothing": None,
+        "nested": {"k": [1, 2]},
+    }
+
+
+def test_set_is_reusable() -> None:
+    bb = BetterBee([["set", "$.status", "active"]])
+
+    first: dict = {}
+    bb.run(first)
+    second = {"keep": 1}
+    bb.run(second)
+
+    assert first == {"status": "active"}
+    assert second == {"keep": 1, "status": "active"}
+
+
+def test_set_under_foreach_ref() -> None:
+    bb = BetterBee(
+        [["foreach-ref", "$.items[*]", [["set", "$.out[$1]", "x"]]]]
+    )
+    data = {"items": [{"value": 10}, {"value": 20}]}
+    bb.run(data)
+    assert data["out"] == ["x", "x"]
+
+
+def test_set_bad_path() -> None:
+    with pytest.raises(ValueError, match="unclose union"):
+        BetterBee([["set", "$.[", 1]])
+
+
+def test_set_missing_value() -> None:
+    with pytest.raises(ValueError, match="set needs a value"):
+        BetterBee([["set", "$.a"]])
 
 
 def test_cp_array_src() -> None:
