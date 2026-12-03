@@ -7,7 +7,8 @@ enum {
 	CBD_END,
 	CBD_UNKNOW,
 	CBD_MK_ARRAY,
-	CBD_MK_OBJECT
+	CBD_MK_OBJECT,
+	CBD_SET
 };
 
 enum {
@@ -34,6 +35,10 @@ struct cbd_inst {
 			int next_inst;
 		} foreach;
 		struct csonpath *mk;	/* CBD_MK_ARRAY / CBD_MK_OBJECT destination */
+		struct {
+			CSONPATH_JSON value;	/* owned constant from the rule */
+			struct csonpath *dst;
+		} set;
 		struct {
 			CSONPATH_JSON rules_line;
 		} cbd_unknow;
@@ -86,6 +91,11 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 	case CBD_MK_ARRAY:
 	case CBD_MK_OBJECT:
 		csonpath_destroy(ist->mk);
+		break;
+
+	case CBD_SET:
+		csonpath_destroy(ist->set.dst);
+		CSONPATH_REMOVE(ist->set.value);
 		break;
 
 	case CBD_BROKEN:
@@ -305,6 +315,27 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;	/* to_destroy still owns dst */
 			}
 			to_destroy = NULL;
+		} else if (!strcmp(s, "set") || !strcmp(s, "change-val")) {
+			struct cbd_inst iset = {.t = CBD_SET};
+
+			if (CSONPATH_ARRAY_LENGTH(line) < 3) {
+				cbd_fail_rule(cbd, idx, "set needs a value");
+				goto broken;
+			}
+			CBD_COMPILE_PATH(cbd, iset.set.dst,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = iset.set.dst;
+			if (!iset.set.dst)
+				goto broken;
+			/* Owned constant: the rule tree does not have to outlive
+			 * the program, and update_or_create() only borrows it. */
+			iset.set.value = CSONPATH_INREF(CSONPATH_AT(line, 2));
+			if (cbd_add_inst(cbd, iset) < 0) {
+				CSONPATH_REMOVE(iset.set.value);
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -479,6 +510,14 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 			}
 			break;
 		}
+		case CBD_SET:
+			if (csp_update_or_create(ist->set.dst, out, ist->set.value,
+						 extra_roots) < 0 ||
+			    CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN, "set failed");
+				return -1;
+			}
+			break;
 		case CBD_UNKNOW:
 			if (cbd->unknow_callback &&
 			    cbd->unknow_callback(cbd, ist->cbd_unknow.rules_line,

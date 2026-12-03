@@ -1130,19 +1130,94 @@ mod tests {
     }
 
     #[test]
+    fn test_cbd_set_native() {
+        let rules = json!([
+            ["set", "$.greeting", "hello"],
+            ["set", "$.count", 3],
+            ["set", "$.enabled", true],
+            ["set", "$.nothing", null],
+            ["change-val", "$.nested", {"k": [1, 2]}]
+        ]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({});
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(
+            data,
+            json!({
+                "greeting": "hello",
+                "count": 3,
+                "enabled": true,
+                "nothing": null,
+                "nested": {"k": [1, 2]}
+            })
+        );
+    }
+
+    #[test]
+    fn test_cbd_set_is_reusable() {
+        let rules = json!([["set", "$.status", "active"]]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+
+        let mut first = json!({});
+        cbd.run(&mut first).unwrap();
+        let mut second = json!({"keep": 1});
+        cbd.run(&mut second).unwrap();
+
+        assert_eq!(first, json!({"status": "active"}));
+        assert_eq!(second, json!({"keep": 1, "status": "active"}));
+    }
+
+    #[test]
+    fn test_cbd_set_under_foreach_ref() {
+        let rules = json!([
+            ["foreach-ref", "$.items[*]", [["set", "$.out[$1]", "x"]]]
+        ]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({"items": [{"value": 10}, {"value": 20}]});
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(data["out"], json!(["x", "x"]));
+    }
+
+    #[test]
+    fn test_cbd_set_bad_path() {
+        let Err(err) = BetterDeal::new(&json!([["set", "$.[", 1]])) else {
+            panic!("expected a compile error");
+        };
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("unclose union")
+        ));
+    }
+
+    #[test]
+    fn test_cbd_set_missing_value() {
+        let Err(err) = BetterDeal::new(&json!([["set", "$.a"]])) else {
+            panic!("expected a compile error");
+        };
+        assert!(matches!(
+            err,
+            CsonpathError::CompileError(ref msg) if msg.contains("set needs a value")
+        ));
+    }
+
+    #[test]
     fn test_cbd_callback_dispatch() {
         let rules = json!([
             ["cp", "$.user.name", "$.name"],
             ["set", "$.greeting", "hello"],
             ["cp", "$.user.age", "$.age"],
-            ["set", "$.role", "admin"],
+            ["custom", "$.role", "admin"],
             ["set", "$.count", 3]
         ]);
         let mut cbd = BetterDeal::new(&rules).unwrap();
 
         cbd.set_callback(|ctx: CBDCallbackContext<'_>| {
             let line = ctx.line;
-            if line[0].as_str() == Some("set") {
+            if line[0].as_str() == Some("custom") {
                 /* out is a distinct document: input is readable */
                 assert_eq!(
                     ctx.input_ref().map(|v| v["user"]["name"].clone()),
@@ -1254,7 +1329,7 @@ mod tests {
 
     #[test]
     fn test_cbd_callback_failure() {
-        let rules = json!([["set", "$.a", 1]]);
+        let rules = json!([["mark", "$.a", 1]]);
         let mut cbd = BetterDeal::new(&rules).unwrap();
         cbd.set_callback(|_: CBDCallbackContext<'_>| {
             Err(CsonpathError::RuntimeError("callback nope".into()))
