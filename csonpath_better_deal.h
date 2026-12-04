@@ -8,7 +8,8 @@ enum {
 	CBD_UNKNOW,
 	CBD_MK_ARRAY,
 	CBD_MK_OBJECT,
-	CBD_SET
+	CBD_SET,
+	CBD_SCRIPT
 };
 
 enum {
@@ -23,6 +24,8 @@ struct cbd_cpinfo {
 	struct csonpath *dst;
 	int nb_srcs;
 };
+
+struct cbd;
 
 struct cbd_inst {
 	int16_t f;
@@ -39,6 +42,10 @@ struct cbd_inst {
 			CSONPATH_JSON value;	/* owned constant from the rule */
 			struct csonpath *dst;
 		} set;
+		struct {
+			struct csonpath *path;
+			struct cbd *sub;
+		} csonpath_cbd;
 		struct {
 			CSONPATH_JSON rules_line;
 		} cbd_unknow;
@@ -64,6 +71,46 @@ struct cbd {
 	enum cbd_err err;
 	char *errmsg;	/* owned, NULL when err is CBD_ENOMEM/CBD_EOK */
 };
+
+static void cbd_destroy(struct cbd cbd[static 1]);
+static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in);
+
+#define CBD_AUTO_DEINIT __attribute__((cleanup(cbd_destroy)))
+
+/*
+ * Allocate a csonpathBetterDeal and compile `rules` into it.
+ * Returns NULL on allocation failure.  On a rule error the object is still
+ * returned with err/errmsg set, so the caller can report it through
+ * cbd_error() or cbd_propagate_error().
+ */
+static inline struct cbd *cbd_new(CSONPATH_JSON rules)
+{
+	struct cbd *cbd = malloc(sizeof *cbd);
+
+	if (!cbd)
+		return NULL;
+	*cbd = (struct cbd){0};
+	cbd_compile(cbd, rules);
+	return cbd;
+}
+
+/* Heap counterpart: cbd_destroy() + free().  Used where a struct cbd
+ * is stored behind a pointer (nested csonpath_cbd programs, callers). */
+static inline void cbd_auto_free(struct cbd **cbd)
+{
+	if (!*cbd)
+		return;
+	cbd_destroy(*cbd);
+	free(*cbd);
+	*cbd = NULL;
+}
+
+#define CBD_AUTO_FREE __attribute__((cleanup(cbd_auto_free)))
+
+CSONPATH_STATINLINE int csp_csonpath_cbd(struct csonpath p[static 1],
+					CSONPATH_JSON doc,
+					struct cbd *cbd,
+					CSONPATH_JSON extra_roots);
 
 static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 {
@@ -96,6 +143,11 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 	case CBD_SET:
 		csonpath_destroy(ist->set.dst);
 		CSONPATH_REMOVE(ist->set.value);
+		break;
+
+	case CBD_SCRIPT:
+		csonpath_destroy(ist->csonpath_cbd.path);
+		cbd_auto_free(&ist->csonpath_cbd.sub);
 		break;
 
 	case CBD_BROKEN:
@@ -149,6 +201,23 @@ static void cbd_clear_error(struct cbd cbd[static 1])
 	cbd->err = CBD_EOK;
 }
 
+/*
+ * Copy the error of a nested sub-program into its parent.  ENOMEM never
+ * carries a message; any other error keeps the original message, falling
+ * back to `fallback` when the sub-program did not provide one.
+ */
+static void cbd_propagate_error(struct cbd dst[static 1],
+			       const struct cbd src[static 1],
+			       const char *fallback)
+{
+	enum cbd_err err = src->err ? src->err : CBD_ERUN;
+	const char *msg = src->errmsg;
+
+	if (err != CBD_ENOMEM && !msg)
+		msg = fallback;
+	cbd_fail(dst, err, msg);
+}
+
 static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *what)
 {
 	char tmp[160];
@@ -184,8 +253,6 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
 			(dst) = NULL;					\
 		}							\
 	} while (0)
-
-static void cbd_destroy(struct cbd cbd[static 1]);
 
 static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 {
@@ -335,6 +402,32 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
 			}
+			to_destroy = NULL;
+		} else if (!strcmp(s, "cbd_script")) {
+			struct cbd_inst icb = {.t = CBD_SCRIPT};
+			CBD_AUTO_FREE struct cbd *sub = NULL;
+
+			CBD_COMPILE_PATH(cbd, icb.csonpath_cbd.path,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = icb.csonpath_cbd.path;
+			if (!icb.csonpath_cbd.path)
+				goto broken;
+			sub = cbd_new(CSONPATH_AT(line, 2));
+			if (!sub) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy owns path */
+			}
+			if (sub->err != CBD_EOK) {
+				cbd_propagate_error(cbd, sub,
+						   "cbd_script: invalid sub-program");
+				goto broken;	/* to_destroy owns path */
+			}
+			icb.csonpath_cbd.sub = sub;
+			if (cbd_add_inst(cbd, icb) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy owns path */
+			}
+			sub = NULL;	/* ownership transferred to ilst */
 			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
@@ -518,6 +611,19 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				return -1;
 			}
 			break;
+		case CBD_SCRIPT:
+		{
+			struct cbd *sub = ist->csonpath_cbd.sub;
+
+			sub->unknow_callback = cbd->unknow_callback;
+			sub->udata = cbd->udata;
+			if (csp_csonpath_cbd(ist->csonpath_cbd.path, out,
+					    sub, extra_roots) < 0) {
+				cbd_propagate_error(cbd, sub, "cbd_script failed");
+				return -1;
+			}
+			break;
+		}
 		case CBD_UNKNOW:
 			if (cbd->unknow_callback &&
 			    cbd->unknow_callback(cbd, ist->cbd_unknow.rules_line,
