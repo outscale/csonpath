@@ -141,6 +141,8 @@ typedef void (*json_c_callback)(json_object *, struct csonpath_child_info *, jso
 
 #define CSONPATH_NEW_INT(n) json_object_new_int(n)
 
+#define CSONPATH_NEW_NULL() json_object_new_null()
+
 #define CSONPATH_NEW_BOOL(b) json_object_new_boolean(b)
 
 static int json_object_try_object_add(struct json_object *obj, const char * const at,

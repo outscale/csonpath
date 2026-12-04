@@ -251,3 +251,92 @@ def test_mk_object_non_string_path() -> None:
     # The Python backend raises before BetterDeal can report its own message.
     with pytest.raises(TypeError):
         BetterDeal([["mk-object", 42]])
+
+
+# --- csonpath -> BetterDeal ------------------------------------------------
+# CsonPath walks the path in write mode and runs the compiled CBD sub-program
+# on each match, exposing $1 = value, $2 = key/index, $3... = extra_objs.
+
+
+def test_csonpath_cbd_array() -> None:
+    cbd = BetterDeal([["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]])
+    data = {"items": [1, 2, 3]}
+
+    assert csonpath.CsonPath("$.items[*]").update_or_create_cbd(data, cbd) == 3
+    assert data == {"items": [{"v": 1}, {"v": 2}, {"v": 3}]}
+
+
+def test_csonpath_cbd_object_key() -> None:
+    cbd = BetterDeal([["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]])
+    data = {"items": {"a": 10}}
+
+    assert csonpath.CsonPath("$.items.a").update_or_create_cbd(data, cbd) == 1
+    assert data == {"items": {"a": {"v": 10}}}
+
+
+def test_csonpath_cbd_extra_objects() -> None:
+    cbd = BetterDeal([["cp", "$3", "$[$2].ctx"]])
+    data = {"items": [{"x": 5}]}
+
+    assert (
+        csonpath.CsonPath("$.items[*]").update_or_create_cbd(
+            data, cbd, extra_objs=["outer"]
+        )
+        == 1
+    )
+    assert data == {"items": [{"x": 5, "ctx": "outer"}]}
+
+
+def test_csonpath_cbd_unknown_callback() -> None:
+    cbd = BetterDeal([["custom", "x"]])
+    seen: list[tuple] = []
+
+    def callback(line, json_in, json_out, extra_roots) -> None:
+        seen.append((extra_roots[0], extra_roots[1]))
+
+    cbd.set_callback(callback)
+    data = {"items": [10, 20]}
+
+    assert csonpath.CsonPath("$.items[1]").update_or_create_cbd(data, cbd) == 1
+    assert seen == [(20, 1)]
+
+
+def test_csonpath_cbd_root_error() -> None:
+    cbd = BetterDeal([["set", "$[$2].v", 1]])
+
+    with pytest.raises(RuntimeError, match="cannot write the root"):
+        csonpath.CsonPath("$").update_or_create_cbd({"a": 1}, cbd)
+
+
+def test_csonpath_cbd_sub_error() -> None:
+    cbd = BetterDeal([["set", "$", 1]])
+
+    # The Python backend raises its own exception, which must propagate.
+    with pytest.raises(ValueError, match="can't update root"):
+        csonpath.CsonPath("$.items[*]").update_or_create_cbd({"items": [1]}, cbd)
+
+
+def test_csonpath_cbd_missing_leaf() -> None:
+    cbd = BetterDeal([["set", "$[$2].created", True]])
+    data: dict = {}
+
+    assert csonpath.CsonPath("$.a.b").update_or_create_cbd(data, cbd) == 1
+    assert data == {"a": {"b": {"created": True}}}
+
+
+def test_csonpath_cbd_missing_leaf_is_none() -> None:
+    cbd = BetterDeal([["custom", "x"]])
+    seen: list[tuple] = []
+
+    def callback(line, json_in, json_out, extra_roots) -> None:
+        seen.append((extra_roots[0], extra_roots[1]))
+
+    cbd.set_callback(callback)
+
+    assert csonpath.CsonPath("$.a.b").update_or_create_cbd({}, cbd) == 1
+    assert seen == [(None, "b")]
+
+
+def test_csonpath_cbd_requires_better_deal() -> None:
+    with pytest.raises(TypeError, match="cbd must be a BetterDeal"):
+        csonpath.CsonPath("$").update_or_create_cbd({}, object())

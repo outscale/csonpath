@@ -30,8 +30,8 @@ struct cbd_inst {
 	union {
 		struct cbd_cpinfo cp;
 		struct {
-			struct csonpath *src;	/* compilé avec CSONPATH_RETURN_EMPTY_ARRAY */
-			struct csonpath *path_to_count;	/* path_to_count, ou NULL */
+			struct csonpath *src;	/* compiled with CSONPATH_RETURN_EMPTY_ARRAY */
+			struct csonpath *path_to_count;	/* path_to_count, or NULL */
 			int next_inst;
 		} foreach;
 		struct csonpath *mk;	/* CBD_MK_ARRAY / CBD_MK_OBJECT destination */
@@ -296,8 +296,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			}
 			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0)
-				goto broken;	/* l'inst est dans ilst */
-			/* re-fetch : le body a realloc */
+				goto broken;	/* the instruction is in ilst */
+			/* re-fetch: the body may have reallocated ilst */
 			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
 		} else if (!strcmp(s, "mk-array") || !strcmp(s, "mk-object")) {
 			struct cbd_inst imk = {
@@ -369,12 +369,12 @@ static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 	cbd_destroy(cbd);
 	if (cbd_compile_block(cbd, in) < 0) {
 		/*
-		 * Un programme à moitié construit n'est pas sûr à parcourir :
-		 * la première instruction devient le sentinel CBD_BROKEN (ses
-		 * ressources sont libérées ici).  cbd->ilst_l et les
-		 * instructions suivantes restent intacts : cbd_destroy les
-		 * libérera toutes.  cbd->errmsg (la vraie erreur de compile)
-		 * doit survivre jusqu'à pycbd_raise.
+		 * A half-built program is not safe to walk: the first
+		 * instruction becomes the CBD_BROKEN sentinel (its resources
+		 * are released here).  cbd->ilst_l and the following
+		 * instructions stay intact; cbd_destroy will release them all.
+		 * cbd->errmsg (the real compile error) must survive until
+		 * pycbd_raise.
 		 */
 		if (cbd->ilst_l) {
 			cbd_destroy_inst(&cbd->ilst[0]);
@@ -479,13 +479,13 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 						return -1;
 					}
 
-					/* s'arrête sur le CBD_END du body */
+					/* stops on the body's CBD_END */
 					if (cbd_run_(cbd, ist + 1, in, out, roots) < 0)
 						return -1;
 				}
 			}
 
-			/* body fini, ou vide : saute le bloc ; -1 = le ++ist du for */
+			/* body finished, or empty: skip the block; -1 = the for's ++ist */
 			ist = cbd->ilst + ist->foreach.next_inst - 1;
 			break;
 		}
@@ -540,7 +540,7 @@ static int cbd_run(struct cbd cbd[static 1], CSONPATH_JSON in, CSONPATH_JSON out
 		return -1;
 	}
 	if (cbd->ilst->t == CBD_BROKEN)
-		return -1;	/* garde l'erreur de compile */
+		return -1;	/* keep the compile error */
 	cbd_clear_error(cbd);
 	CSONPATH_CLEAR_EXCEPTION();
 	return cbd_run_(cbd, cbd->ilst, in, out, extra_roots);
@@ -555,3 +555,171 @@ static void cbd_destroy(struct cbd cbd[static 1])
 	free(cbd->errmsg);
 	*cbd = (struct cbd){};
 }
+
+/*
+ * csonpath_cbd: csonpath -> csonpathBetterDeal.
+ *
+ * Same traversal as csonpath_update_or_create_callback, but the host
+ * callback is replaced by the native execution of a csonpathBetterDeal sub-program.
+ * The current value and the slot are exposed to the sub-program through
+ * extra roots:
+ *   $1 = current value (null when the leaf does not exist)
+ *   $2 = key/index of the slot in the parent
+ *   $3... = enclosing extra roots (cjp->extra_roots)
+ *
+ * The sub-program writes the slot with $[$2], without a temporary document.
+ */
+static int cbd_csonpath_cbd_match(struct cbd cbd[static 1],
+				CSONPATH_JSON parent,
+				const struct csonpath_child_info ci[static 1],
+				CSONPATH_JSON cur,
+				CSONPATH_JSON extra_roots)
+{
+	CSONPATH_AUTO CSONPATH_JSON roots = NULL;
+	CSONPATH_AUTO CSONPATH_JSON key = NULL;
+	CSONPATH_AUTO CSONPATH_JSON missing = NULL;
+	size_t i, l;
+
+	if (CSONPATH_IS_NULL(parent) || ci->type == CSONPATH_NONE) {
+		cbd_fail(cbd, CBD_ERUN, "csonpath_cbd: cannot write the root");
+		return -1;
+	}
+
+	/* update_or_create_callback passes tmp == CSONPATH_NULL for a
+	 * missing leaf: expose it to the sub-program as a null value so it
+	 * can create the leaf through $[$2].  Some backends (json-c)
+	 * represent null as a NULL pointer, so a NULL result is valid here. */
+	if (cur == CSONPATH_NULL) {
+		missing = CSONPATH_NEW_NULL();
+		cur = missing;
+	}
+
+	roots = CSONPATH_NEW_ARRAY();
+	if (!roots) {
+		cbd_fail(cbd, CBD_ENOMEM, NULL);
+		return -1;
+	}
+
+	CSONPATH_ARRAY_APPEND(roots, cur);
+	if (ci->type == CSONPATH_STR)
+		key = CSONPATH_NEW_STR(ci->key);
+	else
+		key = CSONPATH_NEW_INT(ci->idx);
+	if (!key) {
+		cbd_fail(cbd, CBD_ENOMEM, NULL);
+		return -1;
+	}
+	CSONPATH_ARRAY_APPEND(roots, key);
+
+	if (!CSONPATH_IS_NULL(extra_roots)) {
+		l = CSONPATH_ARRAY_LENGTH(extra_roots);
+		for (i = 0; i < l; ++i)
+			CSONPATH_ARRAY_APPEND(roots, CSONPATH_AT(extra_roots, i));
+	}
+	if (CSONPATH_EXCEPTION_OCCURRED()) {
+		cbd_fail(cbd, CBD_ENOMEM, NULL);
+		return -1;
+	}
+
+	return cbd_run(cbd, parent, parent, roots);
+}
+
+/*
+ * csonpath_cbd(cjp, doc, cbd): third csonpath_do.h instantiation,
+ * modelled on update_or_create_callback.
+ *
+ * - write traversal (creates missing intermediate containers);
+ * - re-fetch the current element after each sub-program;
+ * - extra roots read from cjp->extra_roots, set by csp_csonpath_cbd().
+ */
+#undef CSONPATH_NONE_FOUND_RET
+#define CSONPATH_NONE_FOUND_RET 0
+#undef CSONPATH_GETTER_ERR
+#define CSONPATH_GETTER_ERR(args...) do {	\
+	CSONPATH_FORMAT_EXCEPTION(args);	\
+	return -1;				\
+    } while (0)
+
+#define CSONPATH_DO_DECLARATION			\
+	int nb_res = 0;
+
+#define CSONPATH_DO_RET_TYPE int
+#define CSONPATH_DO_FUNC_NAME cbd
+#define CSONPATH_DO_RETURN						\
+    if (need_reloop && tmp == value) {					\
+	*need_reloop = 1;						\
+    }									\
+    if (cbd_csonpath_cbd_match(cbd, ctx, child_info, tmp,			\
+			     (CSONPATH_JSON)cjp->extra_roots) < 0)	\
+	return -1;							\
+    return 1;
+
+#define CSONPATH_DO_EXTRA_ARGS						\
+	, struct cbd *cbd
+#define CSONPATH_DO_EXTRA_ARGS_IN					\
+	, cbd, &(struct csonpath_child_info ){}, NULL
+#define CSONPATH_DO_EXTRA_ARGS_NEESTED					\
+	, cbd,								\
+	CSONPATH_FUNC(csonpath_child_info_set)(&(struct csonpath_child_info ){}, \
+					       tmp, (intptr_t)key_idx),	\
+	&need_reloop_in
+#define CSONPATH_DO_EXTRA_ARGS_FIND_ALL					\
+	, cbd, child_info, need_reloop
+#define CSONPATH_DO_EXTRA_DECLARATION					\
+	CSONPATH_DO_EXTRA_ARGS, struct csonpath_child_info *child_info,	\
+	int *need_reloop
+
+#define CSONPATH_DO_FOREACH_PRE_SET					\
+    const struct csonpath_child_info csonpath_cur_child_info =		\
+	*CSONPATH_FUNC(csonpath_child_info_set)(child_info, tmp,		\
+					       (intptr_t)key_idx);
+
+#define CSONPATH_DO_FIND_ALL do {					\
+	if (tret < 0) return tret;					\
+	nb_res += tret;							\
+	el = CSONPATH_FUNC(csonpath_child_info_refetch)			\
+	    (tmp, &csonpath_cur_child_info);				\
+    } while (0)
+#define CSONPATH_DO_FILTER_FIND						\
+    do { if (tret < 0) return tret; CSONPATH_GOTO_ON_RELOOP(filter_again); } while (0)
+#define CSONPATH_DO_RANGE do {						\
+	if (tret < 0) return tret;					\
+	nb_res += tret;							\
+	(void)csonpath_cur_child_info;					\
+    } while (0)
+#define CSONPATH_DO_GET_UNION_POST					\
+    do { if (tret < 0) return tret; nb_res += tret; } while (0)
+
+#define CSONPATH_DO_FIND_ALL_PRE_LOOP int need_reloop_in = 0;
+#define CSONPATH_DO_FILTER_PRE_LOOP CSONPATH_PREPARE_RELOOP(filter_again)
+#define CSONPATH_DO_FIND_ALL_OUT return nb_res;
+
+#define CSONPATH_PRE_GET_ROOT						\
+    if (csonpath_is_endish_inst(walker[1])) {				\
+	cbd_fail(cbd, CBD_ERUN, "csonpath_cbd: cannot write the root");	\
+	return -1;							\
+    }
+
+#define CSONPATH_PRE_GET_OBJ(this_idx)					\
+    if (tmp != CSONPATH_NULL && !CSONPATH_IS_OBJ(tmp)) {		\
+	CSONPATH_GETTER_ERR("Unable to follow path(%s): Dict expected", this_idx); \
+    }									\
+    CSONPATH_UPDATE_CHECK_EXIST(CSONPATH_NEW_OBJECT);			\
+    CSONPATH_FUNC(csonpath_child_info_set)(child_info, tmp, (intptr_t)this_idx);
+
+#define CSONPATH_PRE_GET(this_idx)					\
+    if (tmp != CSONPATH_NULL && !CSONPATH_IS_ARRAY(tmp)) {		\
+	CSONPATH_GETTER_ERR("Unable to follow path(%d): List expected", this_idx); \
+    }									\
+    CSONPATH_UPDATE_CHECK_EXIST(CSONPATH_NEW_ARRAY);			\
+    CSONPATH_FUNC(csonpath_child_info_set)(child_info, tmp, this_idx);
+
+#define CSONPATH_DO_GET_NOTFOUND(osef) goto next_inst;
+
+#include "csonpath_do.h"
+
+CSONPATH_EXTRA_ROOTS_WRAPPER(
+	csp_csonpath_cbd, int,
+	(struct csonpath p[static 1], CSONPATH_JSON doc,
+	 struct cbd *cbd, CSONPATH_JSON extra_roots),
+	CSONPATH_FUNC(csonpath_cbd)(p, doc, cbd))

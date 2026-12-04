@@ -19,6 +19,8 @@ extern void *rust_incref(void *obj);
 extern void *rust_new_object(void);
 extern void *rust_new_array(void);
 extern void *rust_new_int(long long v);
+extern void *rust_new_null(void);
+extern void *rust_new_str(const char *s);
 extern void  rust_array_append(void *list, void *el);
 extern void  rust_array_append_incref(void *list, void *el);
 extern void  rust_array_clear(void *o);
@@ -86,6 +88,8 @@ static inline void csonpath_cleanup_str(const char **p) {
 #define CSONPATH_NEW_OBJECT()           rust_new_object()
 #define CSONPATH_NEW_ARRAY()            rust_new_array()
 #define CSONPATH_NEW_INT(n)             rust_new_int((long long)(n))
+#define CSONPATH_NEW_NULL()             rust_new_null()
+#define CSONPATH_NEW_STR(s)             rust_new_str(s)
 #define CSONPATH_ARRAY_APPEND(l, e)     rust_array_append_incref((l), (e))
 #define CSONPATH_ARRAY_CLEAR(o)         rust_array_clear(o)
 #define CSONPATH_OBJ_CLEAR(o)           rust_obj_clear(o)
