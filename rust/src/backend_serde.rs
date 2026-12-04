@@ -44,6 +44,20 @@ pub extern "C" fn rust_new_int(v: i64) -> *mut Value {
 }
 
 #[no_mangle]
+pub extern "C" fn rust_new_null() -> *mut Value {
+    Box::into_raw(Box::new(Value::Null))
+}
+
+#[no_mangle]
+pub extern "C" fn rust_new_str(s: *const c_char) -> *mut Value {
+    unsafe {
+        let c = CStr::from_ptr(s);
+        let v = str::from_utf8_unchecked(c.to_bytes()).to_string();
+        Box::into_raw(Box::new(Value::String(v)))
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rust_new_object() -> *mut Value {
     Box::into_raw(Box::new(Value::Object(serde_json::Map::new())))
 }

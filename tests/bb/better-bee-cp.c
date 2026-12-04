@@ -155,7 +155,7 @@ static void test_cp_and_fallback(void)
 
 	assert(bb_compile(&bb, rules) == 0);
 
-	/* le callback est posé sur le programme déjà compilé */
+	/* the callback is set on the already-compiled program */
 	bb.unknow_callback = fallback;
 
 	assert(bb_run(&bb, in, out, NULL) == 0);
@@ -169,7 +169,7 @@ static void test_cp_and_fallback(void)
 	assert(!strcmp(json_object_get_string(field(out, "role")), "admin"));
 	assert(json_object_get_int(field(out, "count")) == 3);
 
-	/* cp/set natifs et le fallback écrivent out : in ne bouge pas */
+	/* native cp/set and the fallback write out: in is untouched */
 	assert(has(in, "user"));
 	assert(!has(in, "name"));
 	assert(!has(in, "age"));
@@ -206,7 +206,7 @@ static void test_foreach_ref(void)
 	assert(!strcmp(json_object_get_string(
 		field(json_object_array_get_idx(out, 1), "name")), "Bob"));
 
-	/* le cp qui suit le foreach doit tourner une seule fois : c'est le test du skip */
+	/* the cp after the foreach must run once: this tests the skip */
 	assert(!strcmp(json_object_get_string(field(in, "first_city")), "Wonderland"));
 
 	bb_destroy(&bb);
@@ -253,12 +253,12 @@ static void test_extra_roots_cleared(void)
 	assert(bb_compile(&bb, rules) == 0);
 	assert(bb_run(&bb, in, NULL, NULL) == 0);
 
-	/* les chemins compilés ne gardent pas les $1/$2 du run */
+	/* compiled paths do not keep the run's $1/$2 */
 	assert(bb.ilst[0].t == BB_FOREACH_REF);
 	assert(bb.ilst[0].foreach.src->extra_roots == CSONPATH_NULL);
 	assert(bb.ilst[0].foreach.path_to_count->extra_roots == CSONPATH_NULL);
 
-	/* un second run sur une entrée neuve repart de zéro */
+	/* a second run on fresh input starts from scratch */
 	assert(bb_run(&bb, in2, NULL, NULL) == 0);
 	rels = field(in2, "rels");
 	assert(json_object_array_length(rels) == 1);

@@ -26,6 +26,8 @@
 
 #define CSONPATH_NEW_INT(n) PyLong_FromLong(n)
 
+#define CSONPATH_NEW_NULL() (Py_INCREF(Py_None), Py_None)
+
 #define CSONPATH_NEW_BOOL(b) PyBool_FromLong((b) ? 1 : 0)
 
 #define CSONPATH_IS_OBJ(o) PyDict_Check(o)
@@ -703,11 +705,38 @@ static PyTypeObject PyBetterBeeType = {
     .tp_new = PyBetterBee_new
 };
 
+static PyObject *update_or_create_bb(PyCsonPathObject *self, PyObject* args, PyObject* kwargs)
+{
+    PyObject *json, *bb;
+    PyObject *extra_objs = Py_None;
+    static char *kwlist[] = {"json", "bb", "extra_objs", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|$O", kwlist,
+				     &json, &bb, &extra_objs))
+	BAD_ARG();
+    if (!PyObject_TypeCheck(bb, &PyBetterBeeType)) {
+	PyErr_SetString(PyExc_TypeError, "bb must be a BetterBee");
+	return NULL;
+    }
+    if (csonpath_python_set_extra_roots(self->cp, extra_objs) < 0)
+	return NULL;
+    int ret = csonpath_bb(self->cp, json, &((PyBetterBeeObject *)bb)->bb);
+    csonpath_python_clear_extra_roots(self->cp);
+    if (ret < 0) {
+	pybb_raise(&((PyBetterBeeObject *)bb)->bb);
+	return NULL;
+    }
+    if (PyErr_Occurred())
+	return NULL;
+    return PyLong_FromLong(ret);
+}
+
 static PyMethodDef csonpath_py_method[] = {
     {"set_path", (PyCFunction)PyCsonPath_set_path, METH_VARARGS, "set_path"},
     {"callback", (PyCFunction)callback, METH_VARARGS | METH_KEYWORDS, "callback"},
     {"print_instructions", (PyCFunction)print_instructions, METH_NOARGS, "print_instructions"},
     {"update_or_create_callback", (PyCFunction)update_or_create_callback, METH_VARARGS | METH_KEYWORDS, "update_or_create_callback"},
+    {"update_or_create_bb", (PyCFunction)update_or_create_bb, METH_VARARGS | METH_KEYWORDS, "update or create through a BetterBee sub-program"},
     {"find_first", (PyCFunction)find_first, METH_VARARGS | METH_KEYWORDS, "find first elems"},
     {"find_all", (PyCFunction)find_all, METH_VARARGS | METH_KEYWORDS, "find all elems, if one found, pout it in an array"},
     {"remove", (PyCFunction)do_remove, METH_VARARGS | METH_KEYWORDS, "remove all elems found"},
