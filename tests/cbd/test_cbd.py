@@ -340,3 +340,97 @@ def test_csonpath_cbd_missing_leaf_is_none() -> None:
 def test_csonpath_cbd_requires_better_deal() -> None:
     with pytest.raises(TypeError, match="cbd must be a BetterDeal"):
         csonpath.CsonPath("$").update_or_create_cbd({}, object())
+
+
+# --- CBD -> csonpath instruction -------------------------------------------
+# ["cbd_script", path, sub] walks path in write mode and runs the compiled
+# sub-program on each match with the same $1/$2/$3... contract as the
+# direct primitive.
+
+
+def test_cbd_script_array() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "cbd_script",
+                "$.items[*]",
+                [["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]],
+            ]
+        ]
+    )
+    data = {"items": [1, 2, 3]}
+
+    cbd.run(data)
+
+    assert data == {"items": [{"v": 1}, {"v": 2}, {"v": 3}]}
+
+
+def test_cbd_script_object_key() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "cbd_script",
+                "$.items.a",
+                [["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]],
+            ]
+        ]
+    )
+    data = {"items": {"a": 10}}
+
+    cbd.run(data)
+
+    assert data == {"items": {"a": {"v": 10}}}
+
+
+def test_cbd_script_extra_roots() -> None:
+    cbd = BetterDeal([["cbd_script", "$.items[*]", [["cp", "$3", "$[$2].ctx"]]]])
+    data = {"items": [{"x": 5}]}
+
+    cbd.run(data, extra_objs=["outer"])
+
+    assert data == {"items": [{"x": 5, "ctx": "outer"}]}
+
+
+def test_cbd_script_unknown_callback() -> None:
+    cbd = BetterDeal([["cbd_script", "$.items[*]", [["custom", "x"]]]])
+    seen: list[tuple] = []
+
+    def callback(line, json_in, json_out, extra_roots) -> None:
+        seen.append((extra_roots[0], extra_roots[1]))
+
+    cbd.set_callback(callback)
+    data = {"items": [10, 20]}
+
+    cbd.run(data)
+
+    assert seen == [(10, 0), (20, 1)]
+
+
+def test_cbd_script_root_error() -> None:
+    cbd = BetterDeal([["cbd_script", "$", [["set", "$[$2].v", 1]]]])
+
+    with pytest.raises(RuntimeError, match="cannot write the root"):
+        cbd.run({"a": 1})
+
+
+def test_cbd_script_sub_error() -> None:
+    cbd = BetterDeal([["cbd_script", "$.items[*]", [["set", "$", 1]]]])
+
+    with pytest.raises(ValueError, match="can't update root"):
+        cbd.run({"items": [1]})
+
+
+def test_cbd_script_missing_leaf() -> None:
+    cbd = BetterDeal(
+        [["cbd_script", "$.a.b", [["set", "$[$2].created", True]]]]
+    )
+    data: dict = {}
+
+    cbd.run(data)
+
+    assert data == {"a": {"b": {"created": True}}}
+
+
+def test_cbd_script_bad_sub_program() -> None:
+    with pytest.raises(ValueError, match="rules must be an array"):
+        BetterDeal([["cbd_script", "$.a", "not a program"]])
