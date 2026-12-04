@@ -340,3 +340,97 @@ def test_csonpath_bb_missing_leaf_is_none() -> None:
 def test_csonpath_bb_requires_better_bee() -> None:
     with pytest.raises(TypeError, match="bb must be a BetterBee"):
         csonpath.CsonPath("$").update_or_create_bb({}, object())
+
+
+# --- BB -> csonpath instruction -------------------------------------------
+# ["bb_script", path, sub] walks path in write mode and runs the compiled
+# sub-program on each match with the same $1/$2/$3... contract as the
+# direct primitive.
+
+
+def test_bb_script_array() -> None:
+    bb = BetterBee(
+        [
+            [
+                "bb_script",
+                "$.items[*]",
+                [["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]],
+            ]
+        ]
+    )
+    data = {"items": [1, 2, 3]}
+
+    bb.run(data)
+
+    assert data == {"items": [{"v": 1}, {"v": 2}, {"v": 3}]}
+
+
+def test_bb_script_object_key() -> None:
+    bb = BetterBee(
+        [
+            [
+                "bb_script",
+                "$.items.a",
+                [["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]],
+            ]
+        ]
+    )
+    data = {"items": {"a": 10}}
+
+    bb.run(data)
+
+    assert data == {"items": {"a": {"v": 10}}}
+
+
+def test_bb_script_extra_roots() -> None:
+    bb = BetterBee([["bb_script", "$.items[*]", [["cp", "$3", "$[$2].ctx"]]]])
+    data = {"items": [{"x": 5}]}
+
+    bb.run(data, extra_objs=["outer"])
+
+    assert data == {"items": [{"x": 5, "ctx": "outer"}]}
+
+
+def test_bb_script_unknown_callback() -> None:
+    bb = BetterBee([["bb_script", "$.items[*]", [["custom", "x"]]]])
+    seen: list[tuple] = []
+
+    def callback(line, json_in, json_out, extra_roots) -> None:
+        seen.append((extra_roots[0], extra_roots[1]))
+
+    bb.set_callback(callback)
+    data = {"items": [10, 20]}
+
+    bb.run(data)
+
+    assert seen == [(10, 0), (20, 1)]
+
+
+def test_bb_script_root_error() -> None:
+    bb = BetterBee([["bb_script", "$", [["set", "$[$2].v", 1]]]])
+
+    with pytest.raises(RuntimeError, match="cannot write the root"):
+        bb.run({"a": 1})
+
+
+def test_bb_script_sub_error() -> None:
+    bb = BetterBee([["bb_script", "$.items[*]", [["set", "$", 1]]]])
+
+    with pytest.raises(ValueError, match="can't update root"):
+        bb.run({"items": [1]})
+
+
+def test_bb_script_missing_leaf() -> None:
+    bb = BetterBee(
+        [["bb_script", "$.a.b", [["set", "$[$2].created", True]]]]
+    )
+    data: dict = {}
+
+    bb.run(data)
+
+    assert data == {"a": {"b": {"created": True}}}
+
+
+def test_bb_script_bad_sub_program() -> None:
+    with pytest.raises(ValueError, match="rules must be an array"):
+        BetterBee([["bb_script", "$.a", "not a program"]])

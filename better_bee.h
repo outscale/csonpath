@@ -8,7 +8,8 @@ enum {
 	BB_UNKNOW,
 	BB_MK_ARRAY,
 	BB_MK_OBJECT,
-	BB_SET
+	BB_SET,
+	BB_SCRIPT
 };
 
 enum {
@@ -23,6 +24,8 @@ struct bb_cpinfo {
 	struct csonpath *dst;
 	int nb_srcs;
 };
+
+struct better_bee;
 
 struct bb_inst {
 	int16_t f;
@@ -39,6 +42,10 @@ struct bb_inst {
 			CSONPATH_JSON value;	/* owned constant from the rule */
 			struct csonpath *dst;
 		} set;
+		struct {
+			struct csonpath *path;
+			struct better_bee *sub;
+		} csonpath_bb;
 		struct {
 			CSONPATH_JSON rules_line;
 		} bb_unknow;
@@ -64,6 +71,46 @@ struct better_bee {
 	enum bb_err err;
 	char *errmsg;	/* owned, NULL when err is BB_ENOMEM/BB_EOK */
 };
+
+static void bb_destroy(struct better_bee bb[static 1]);
+static int bb_compile(struct better_bee bb[static 1], CSONPATH_JSON in);
+
+#define BB_AUTO_DEINIT __attribute__((cleanup(bb_destroy)))
+
+/*
+ * Allocate a BetterBee and compile `rules` into it.
+ * Returns NULL on allocation failure.  On a rule error the object is still
+ * returned with err/errmsg set, so the caller can report it through
+ * bb_error() or bb_propagate_error().
+ */
+static inline struct better_bee *better_bee_new(CSONPATH_JSON rules)
+{
+	struct better_bee *bb = malloc(sizeof *bb);
+
+	if (!bb)
+		return NULL;
+	*bb = (struct better_bee){0};
+	bb_compile(bb, rules);
+	return bb;
+}
+
+/* Heap counterpart: bb_destroy() + free().  Used where a struct better_bee
+ * is stored behind a pointer (nested csonpath_bb programs, callers). */
+static inline void bb_auto_free(struct better_bee **bb)
+{
+	if (!*bb)
+		return;
+	bb_destroy(*bb);
+	free(*bb);
+	*bb = NULL;
+}
+
+#define BB_AUTO_FREE __attribute__((cleanup(bb_auto_free)))
+
+CSONPATH_STATINLINE int csp_csonpath_bb(struct csonpath p[static 1],
+					CSONPATH_JSON doc,
+					struct better_bee *bb,
+					CSONPATH_JSON extra_roots);
 
 static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 {
@@ -96,6 +143,11 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 	case BB_SET:
 		csonpath_destroy(ist->set.dst);
 		CSONPATH_REMOVE(ist->set.value);
+		break;
+
+	case BB_SCRIPT:
+		csonpath_destroy(ist->csonpath_bb.path);
+		bb_auto_free(&ist->csonpath_bb.sub);
 		break;
 
 	case BB_BROKEN:
@@ -149,6 +201,23 @@ static void bb_clear_error(struct better_bee bb[static 1])
 	bb->err = BB_EOK;
 }
 
+/*
+ * Copy the error of a nested sub-program into its parent.  ENOMEM never
+ * carries a message; any other error keeps the original message, falling
+ * back to `fallback` when the sub-program did not provide one.
+ */
+static void bb_propagate_error(struct better_bee dst[static 1],
+			       const struct better_bee src[static 1],
+			       const char *fallback)
+{
+	enum bb_err err = src->err ? src->err : BB_ERUN;
+	const char *msg = src->errmsg;
+
+	if (err != BB_ENOMEM && !msg)
+		msg = fallback;
+	bb_fail(dst, err, msg);
+}
+
 static void bb_fail_rule(struct better_bee bb[static 1], intptr_t idx, const char *what)
 {
 	char tmp[160];
@@ -184,8 +253,6 @@ static void bb_fail_rule(struct better_bee bb[static 1], intptr_t idx, const cha
 			(dst) = NULL;					\
 		}							\
 	} while (0)
-
-static void bb_destroy(struct better_bee bb[static 1]);
 
 static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 {
@@ -335,6 +402,32 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
 			}
+			to_destroy = NULL;
+		} else if (!strcmp(s, "bb_script")) {
+			struct bb_inst icb = {.t = BB_SCRIPT};
+			BB_AUTO_FREE struct better_bee *sub = NULL;
+
+			BB_COMPILE_PATH(bb, icb.csonpath_bb.path,
+					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+			to_destroy = icb.csonpath_bb.path;
+			if (!icb.csonpath_bb.path)
+				goto broken;
+			sub = better_bee_new(CSONPATH_AT(line, 2));
+			if (!sub) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;	/* to_destroy owns path */
+			}
+			if (sub->err != BB_EOK) {
+				bb_propagate_error(bb, sub,
+						   "bb_script: invalid sub-program");
+				goto broken;	/* to_destroy owns path */
+			}
+			icb.csonpath_bb.sub = sub;
+			if (bb_add_inst(bb, icb) < 0) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;	/* to_destroy owns path */
+			}
+			sub = NULL;	/* ownership transferred to ilst */
 			to_destroy = NULL;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
@@ -518,6 +611,19 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 				return -1;
 			}
 			break;
+		case BB_SCRIPT:
+		{
+			struct better_bee *sub = ist->csonpath_bb.sub;
+
+			sub->unknow_callback = bb->unknow_callback;
+			sub->udata = bb->udata;
+			if (csp_csonpath_bb(ist->csonpath_bb.path, out,
+					    sub, extra_roots) < 0) {
+				bb_propagate_error(bb, sub, "bb_script failed");
+				return -1;
+			}
+			break;
+		}
 		case BB_UNKNOW:
 			if (bb->unknow_callback &&
 			    bb->unknow_callback(bb, ist->bb_unknow.rules_line,

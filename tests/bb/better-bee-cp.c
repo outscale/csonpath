@@ -58,7 +58,7 @@ static int has(json_object *o, const char *k)
 
 static void test_cp_only(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"cp\", \"$.a.b\",     \"$.copied\"],"
 		" [\"cp\", \"$.list[0]\", \"$.first\"],"
@@ -75,14 +75,13 @@ static void test_cp_only(void)
 	assert(json_object_get_int(field(field(in, "a"), "b")) == 42);
 	assert(json_object_array_length(field(in, "list")) == 3);
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 }
 
 static void test_mk_array_and_object(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"mk-array\",  \"$.a\"],"
 		" [\"mk-object\", \"$.b\"],"
@@ -103,14 +102,13 @@ static void test_mk_array_and_object(void)
 	assert(json_object_get_type(field(field(in, "nested"), "deep")) ==
 	       json_type_object);
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 }
 
 static void test_set_values(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"set\", \"$.s\", \"hi\"],"
 		" [\"set\", \"$.n\", 3],"
@@ -133,14 +131,13 @@ static void test_set_values(void)
 	assert(json_object_array_length(field(in, "a")) == 2);
 	assert(!strcmp(json_object_get_string(field(in, "alias")), "x"));
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 }
 
 static void test_cp_and_fallback(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"cp\",  \"$.user.name\", \"$.name\"],"
 		" [\"set\", \"$.greeting\",  \"hello\"],"
@@ -177,7 +174,6 @@ static void test_cp_and_fallback(void)
 	assert(!has(in, "role"));
 	assert(!has(in, "count"));
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 	json_object_put(out);
@@ -185,7 +181,7 @@ static void test_cp_and_fallback(void)
 
 static void test_foreach_ref(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"foreach-ref\", \"$.items[*]\","
 		"   [[\"cp\", \"$2.name\", \"$.out[$1].name\"]]],"
@@ -209,14 +205,13 @@ static void test_foreach_ref(void)
 	/* the cp after the foreach must run once: this tests the skip */
 	assert(!strcmp(json_object_get_string(field(in, "first_city")), "Wonderland"));
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 }
 
 static void test_foreach_ref_nested(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"foreach-ref\", \"$.groups[*]\","
 		"   [[\"foreach-ref\", \"$2.items[*]\","
@@ -233,14 +228,13 @@ static void test_foreach_ref_nested(void)
 	assert(json_object_get_int(json_object_array_get_idx(flat, 0)) == 30);
 	assert(json_object_get_int(json_object_array_get_idx(flat, 1)) == 20);
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 }
 
 static void test_extra_roots_cleared(void)
 {
-	struct better_bee bb = {0};
+	BB_AUTO_DEINIT struct better_bee bb = {0};
 	json_object *rules = parse(
 		"[[\"foreach-ref\", \"$.nodes[*]\","
 		"   [[\"cp\", \"$2.labels\", \"$.rels[$1].labels\"]], \"$.rels\"]]");
@@ -266,7 +260,6 @@ static void test_extra_roots_cleared(void)
 		field(field(json_object_array_get_idx(rels, 0), "labels"),
 		      "name")), "b"));
 
-	bb_destroy(&bb);
 	json_object_put(rules);
 	json_object_put(in);
 	json_object_put(in2);
