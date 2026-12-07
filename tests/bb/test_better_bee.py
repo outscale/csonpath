@@ -248,8 +248,7 @@ def test_mk_array_bad_path() -> None:
 
 
 def test_mk_object_non_string_path() -> None:
-    # The Python backend raises before BetterBee can report its own message.
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="path must be a string"):
         BetterBee([["mk-object", 42]])
 
 
@@ -434,3 +433,209 @@ def test_bb_script_missing_leaf() -> None:
 def test_bb_script_bad_sub_program() -> None:
     with pytest.raises(ValueError, match="rules must be an array"):
         BetterBee([["bb_script", "$.a", "not a program"]])
+
+
+# --- if-type --------------------------------------------------------------
+# ["if-type", path, type, then, else?] branches on the type found at `path`.
+
+
+def _if_type_program() -> list:
+    return [
+        [
+            "if-type",
+            "$.a",
+            "array",
+            [["set", "$.kind", "array"]],
+            [["set", "$.kind", "other"]],
+        ]
+    ]
+
+
+def test_if_type_then() -> None:
+    data = {"a": [1]}
+
+    BetterBee(_if_type_program()).run(data)
+
+    assert data == {"a": [1], "kind": "array"}
+
+
+def test_if_type_else() -> None:
+    data = {"a": 1}
+
+    BetterBee(_if_type_program()).run(data)
+
+    assert data == {"a": 1, "kind": "other"}
+
+
+def test_if_type_without_else() -> None:
+    bb = BetterBee(
+        [
+            ["if-type", "$.a", "array", [["set", "$.seen", True]]],
+            ["set", "$.after", True],
+        ]
+    )
+    data: dict = {"a": 1}
+
+    bb.run(data)
+
+    assert data == {"a": 1, "after": True}
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [
+        ([1], "array"),
+        ({"x": 1}, "object"),
+        ("x", "string"),
+        (1, "integer"),
+        (True, "boolean"),
+        (None, "null"),
+    ],
+)
+def test_if_type_matches(value, type_name) -> None:
+    bb = BetterBee(
+        [
+            [
+                "if-type",
+                "$.a",
+                type_name,
+                [["set", "$.ok", True]],
+                [["set", "$.ok", False]],
+            ]
+        ]
+    )
+    data = {"a": value}
+
+    bb.run(data)
+
+    assert data["ok"] is True
+
+
+def test_if_type_nested() -> None:
+    bb = BetterBee(
+        [
+            [
+                "if-type",
+                "$.a",
+                "array",
+                [
+                    [
+                        "if-type",
+                        "$.a[0]",
+                        "integer",
+                        [["set", "$.kind", "int"]],
+                        [["set", "$.kind", "other"]],
+                    ]
+                ],
+                [["set", "$.kind", "not-array"]],
+            ]
+        ]
+    )
+    data = {"a": [1]}
+
+    bb.run(data)
+
+    assert data["kind"] == "int"
+
+
+def test_if_type_extra_roots() -> None:
+    bb = BetterBee(
+        [
+            [
+                "bb_script",
+                "$.items[*]",
+                [
+                    [
+                        "if-type",
+                        "$1.x",
+                        "integer",
+                        [["set", "$[$2].int", True]],
+                        [["set", "$[$2].int", False]],
+                    ]
+                ],
+            ]
+        ]
+    )
+    data = {"items": [{"x": 1}, {"x": "a"}]}
+
+    bb.run(data)
+
+    assert data == {
+        "items": [{"x": 1, "int": True}, {"x": "a", "int": False}]
+    }
+
+
+def test_if_type_unknown_callback() -> None:
+    bb = BetterBee([["if-type", "$.a", "array", [["custom", "x"]], []]])
+    seen: list[str] = []
+
+    def callback(line, json_in, json_out, extra_roots) -> None:
+        seen.append(line[0])
+
+    bb.set_callback(callback)
+    bb.run({"a": []})
+
+    assert seen == ["custom"]
+
+
+def test_if_type_bad_type() -> None:
+    with pytest.raises(ValueError, match="invalid type"):
+        BetterBee([["if-type", "$.a", "wat", []]])
+
+
+def test_if_type_needs_program() -> None:
+    with pytest.raises(ValueError, match="rules must be an array"):
+        BetterBee([["if-type", "$.a", "array"]])
+
+
+@pytest.mark.parametrize(
+    ("value", "type_name"),
+    [
+        ([1], "ARRAY"),
+        ({"x": 1}, "Object"),
+        ("x", "STRING"),
+        (1, "Integer"),
+        (True, "BOOLEAN"),
+        (None, "Null"),
+    ],
+)
+def test_if_type_type_case_insensitive(value, type_name) -> None:
+    bb = BetterBee(
+        [
+            [
+                "if-type",
+                "$.a",
+                type_name,
+                [["set", "$.ok", True]],
+                [["set", "$.ok", False]],
+            ]
+        ]
+    )
+    data = {"a": value}
+
+    bb.run(data)
+
+    assert data["ok"] is True
+
+
+# --- non-string paths ------------------------------------------------------
+# BB_GET_STR_STRICT keeps the "NULL when not a string" contract, so a bad
+# path argument is reported instead of being stringified (json-c) or raising
+# a Python TypeError from PyUnicode_AsUTF8.
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        [["cp", "$.a", 42]],
+        [["cp", 42, "$.b"]],
+        [["foreach-ref", 42, [["set", "$.x", 1]]]],
+        [["mk-array", 42]],
+        [["set", 42, 1]],
+        [["bb_script", 42, []]],
+        [["if-type", 42, "array", []]],
+    ],
+)
+def test_non_string_path(program) -> None:
+    with pytest.raises(ValueError, match="path must be a string"):
+        BetterBee(program)

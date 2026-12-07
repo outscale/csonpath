@@ -4,6 +4,10 @@
 
 #define CSONPATH_MAX_ARRAY_PAD (1 << 16)
 
+/* PyUnicode_AsUTF8() raises on non-strings; BetterBee needs the
+ * "NULL when not a string" contract, so it guards GET_STR on this backend. */
+#define CSONPATH_NONSTRICT_STR
+
 #define CSONPATH_JSON PyObject *
 
 #define CSONPATH_NULL Py_None

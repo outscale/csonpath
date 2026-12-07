@@ -1,6 +1,10 @@
 #ifndef CSONPATH_JSON_C_H_
 #define CSONPATH_JSON_C_H_
 
+/* json_object_get_string() stringifies non-strings; BetterBee needs the
+ * "NULL when not a string" contract, so it guards GET_STR on this backend. */
+#define CSONPATH_NONSTRICT_STR
+
 #include <errno.h>
 #include <assert.h>
 #include <string.h>

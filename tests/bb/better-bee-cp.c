@@ -265,6 +265,20 @@ static void test_extra_roots_cleared(void)
 	json_object_put(in2);
 }
 
+static void test_non_string_path(void)
+{
+	BB_AUTO_DEINIT struct better_bee bb = {0};
+	json_object *rules = parse("[[\"cp\", \"$.a\", 42]]");
+
+	/* json-c would stringify 42 to "42" without BB_GET_STR_STRICT */
+	assert(bb_compile(&bb, rules) == -1);
+	assert(bb.err == BB_ERULES);
+	assert(bb.errmsg);
+	assert(strstr(bb.errmsg, "path must be a string"));
+
+	json_object_put(rules);
+}
+
 int main(void)
 {
 	test_cp_only();
@@ -274,5 +288,6 @@ int main(void)
 	test_foreach_ref();
 	test_foreach_ref_nested();
 	test_extra_roots_cleared();
+	test_non_string_path();
 	return 0;
 }
