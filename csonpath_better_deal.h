@@ -1,15 +1,37 @@
+#include <strings.h>
+
 #include "csonpath_extra_root.h"
+
+/* Backends whose GET_STR does not return NULL for a non-string must opt
+ * in with CSONPATH_NONSTRICT_STR: json-c stringifies it, and Python's
+ * PyUnicode_AsUTF8 raises.  Strict backends (yyjson, Rust) pay nothing. */
+#if defined(CSONPATH_NONSTRICT_STR)
+#  define CBD_GET_STR_STRICT(o) \
+	(CSONPATH_IS_STR(o) ? CSONPATH_GET_STR(o) : NULL)
+#else
+#  define CBD_GET_STR_STRICT(o) CSONPATH_GET_STR(o)
+#endif
 
 enum {
 	CBD_BROKEN,
 	CBD_CP,
 	CBD_FOREACH_REF,
+	CBD_IF_TYPE,
 	CBD_END,
 	CBD_UNKNOW,
 	CBD_MK_ARRAY,
 	CBD_MK_OBJECT,
 	CBD_SET,
 	CBD_SCRIPT
+};
+
+enum cbd_type {
+	CBD_TYPE_ARRAY,
+	CBD_TYPE_OBJECT,
+	CBD_TYPE_STRING,
+	CBD_TYPE_INTEGER,
+	CBD_TYPE_BOOLEAN,
+	CBD_TYPE_NULL,
 };
 
 enum {
@@ -37,6 +59,12 @@ struct cbd_inst {
 			struct csonpath *path_to_count;	/* path_to_count, or NULL */
 			int next_inst;
 		} foreach;
+		struct {
+			struct csonpath *path;
+			int type;
+			int next_inst;	/* first instruction of the else block */
+			int end_inst;	/* first instruction after the whole if */
+		} if_type;
 		struct csonpath *mk;	/* CBD_MK_ARRAY / CBD_MK_OBJECT destination */
 		struct {
 			CSONPATH_JSON value;	/* owned constant from the rule */
@@ -118,6 +146,10 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 	case CBD_FOREACH_REF:
 		csonpath_destroy(ist->foreach.src);
 		csonpath_destroy(ist->foreach.path_to_count);
+		break;
+
+	case CBD_IF_TYPE:
+		csonpath_destroy(ist->if_type.path);
 		break;
 	case CBD_CP:
 		if (ist->f & CBD_FLAG_MULT_SRCS) {
@@ -254,6 +286,43 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
 		}							\
 	} while (0)
 
+/* if-type accepts the same type names as the csonpath @type() selectors,
+ * plus object/array/boolean.  "integer" follows CSONPATH_IS_NUM.
+ * names[] follows enum cbd_type order. */
+static int cbd_parse_type(CSONPATH_JSON value)
+{
+	static const char *const names[] = {
+		"array", "object", "string", "integer", "boolean", "null"
+	};
+	CSONPATH_CLEANUP_STR const char *s = CBD_GET_STR_STRICT(value);
+
+	if (!s)
+		return -1;
+	for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i)
+		if (!strcasecmp(s, names[i]))
+			return i;
+	return -1;
+}
+
+static _Bool cbd_type_matches(int type, CSONPATH_JSON value)
+{
+	switch (type) {
+	case CBD_TYPE_ARRAY:
+		return CSONPATH_IS_ARRAY(value);
+	case CBD_TYPE_OBJECT:
+		return CSONPATH_IS_OBJ(value);
+	case CBD_TYPE_STRING:
+		return CSONPATH_IS_STR(value);
+	case CBD_TYPE_INTEGER:
+		return CSONPATH_IS_NUM(value);
+	case CBD_TYPE_BOOLEAN:
+		return CSONPATH_IS_BOOL(value);
+	case CBD_TYPE_NULL:
+		return CSONPATH_IS_NULL(value);
+	}
+	return 0;
+}
+
 static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 {
 	CSONPATH_JSON line;
@@ -266,21 +335,15 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 	}
 
 	CSONPATH_FOREACH_ARRAY(in, line, idx) {
-		CSONPATH_JSON inst_name;
 		CSONPATH_CLEANUP_STR const char *s = NULL;
 
 		if (!CSONPATH_IS_ARRAY(line)) {
 			cbd_fail_rule(cbd, idx, "expected an array");
 			goto broken;
 		}
-		inst_name = CSONPATH_AT(line, 0);
-		if (!CSONPATH_IS_STR(inst_name)) {
-			cbd_fail_rule(cbd, idx, "name must be a string");
-			goto broken;
-		}
-		s = CSONPATH_GET_STR(inst_name);
+		s = CBD_GET_STR_STRICT(CSONPATH_AT(line, 0));
 		if (!s) {
-			cbd_fail_rule(cbd, idx, "name is not valid UTF-8");
+			cbd_fail_rule(cbd, idx, "name must be a string");
 			goto broken;
 		}
 		if (!strcmp(s, "cp")) {
@@ -289,7 +352,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			struct csonpath *dst;
 
 			CBD_COMPILE_PATH(cbd, dst,
-					CSONPATH_GET_STR(CSONPATH_AT(line, 2)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 2)));
 			to_destroy = dst;
 			if (!dst)
 				goto broken;
@@ -309,7 +372,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				icp.f |= CBD_FLAG_MULT_SRCS;
 				for (int i = 0; i < l; ++i) {
 					CBD_COMPILE_PATH(cbd, srcs[i],
-							CSONPATH_GET_STR(CSONPATH_AT(src, i)));
+							CBD_GET_STR_STRICT(CSONPATH_AT(src, i)));
 					if (!srcs[i]) {
 						for (--i; i >= 0; --i)
 							CSONPATH_FUNC(csonpath_destroy)(srcs[i]);
@@ -321,7 +384,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				icp.cp.srcs = srcs;
 			} else {
 				CBD_COMPILE_PATH(cbd, icp.cp.src,
-						CSONPATH_GET_STR(src));
+						CBD_GET_STR_STRICT(src));
 				if (!icp.cp.src)
 					goto broken;
 			}
@@ -344,12 +407,12 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
 
 			CBD_COMPILE_PATH(cbd, ifr.foreach.src,
-					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
 			if (!ifr.foreach.src)
 				goto broken;
 			if (ptc != CSONPATH_NULL) {
 				CBD_COMPILE_PATH(cbd, ifr.foreach.path_to_count,
-						CSONPATH_GET_STR(ptc));
+						CBD_GET_STR_STRICT(ptc));
 				if (!ifr.foreach.path_to_count) {
 					CSONPATH_FUNC(csonpath_destroy)(ifr.foreach.src);
 					goto broken;
@@ -373,7 +436,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			};
 
 			CBD_COMPILE_PATH(cbd, imk.mk,
-					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
 			to_destroy = imk.mk;
 			if (!imk.mk)
 				goto broken;
@@ -390,7 +453,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			}
 			CBD_COMPILE_PATH(cbd, iset.set.dst,
-					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
 			to_destroy = iset.set.dst;
 			if (!iset.set.dst)
 				goto broken;
@@ -408,7 +471,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			CBD_AUTO_FREE struct cbd *sub = NULL;
 
 			CBD_COMPILE_PATH(cbd, icb.csonpath_cbd.path,
-					CSONPATH_GET_STR(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
 			to_destroy = icb.csonpath_cbd.path;
 			if (!icb.csonpath_cbd.path)
 				goto broken;
@@ -429,6 +492,31 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			}
 			sub = NULL;	/* ownership transferred to ilst */
 			to_destroy = NULL;
+		} else if (!strcmp(s, "if-type")) {
+			struct cbd_inst iif = {.t = CBD_IF_TYPE};
+			CSONPATH_JSON els = CSONPATH_AT(line, 4);
+			size_t self = cbd->ilst_l;
+
+			CBD_COMPILE_PATH(cbd, iif.if_type.path,
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+			to_destroy = iif.if_type.path;
+			if (!iif.if_type.path) goto broken;
+			iif.if_type.type = cbd_parse_type(CSONPATH_AT(line, 2));
+			if (iif.if_type.type < 0) {
+				cbd_fail_rule(cbd, idx, "if-type: invalid type");
+				goto broken;
+			}
+			if (cbd_add_inst(cbd, iif) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
+			to_destroy = NULL;
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 3)) < 0) goto broken;
+			iif.if_type.next_inst = (int)cbd->ilst_l;
+			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
+				goto broken;
+			iif.if_type.end_inst = (int)cbd->ilst_l;
+			cbd->ilst[self] = iif;
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -622,6 +710,27 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				cbd_propagate_error(cbd, sub, "cbd_script failed");
 				return -1;
 			}
+			break;
+		}
+		case CBD_IF_TYPE:
+		{
+			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
+							     in, extra_roots);
+
+			if (CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN, "path evaluation failed");
+				return -1;
+			}
+			if (cbd_type_matches(ist->if_type.type, value)) {
+				if (cbd_run_(cbd, ist + 1, in, out, extra_roots) < 0)
+					return -1;
+			} else if (ist->if_type.next_inst != ist->if_type.end_inst) {
+				if (cbd_run_(cbd, cbd->ilst + ist->if_type.next_inst,
+					    in, out, extra_roots) < 0)
+					return -1;
+			}
+			/* skips the then block (and the else block if present) */
+			ist = cbd->ilst + ist->if_type.end_inst - 1;
 			break;
 		}
 		case CBD_UNKNOW:
