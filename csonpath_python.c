@@ -601,6 +601,7 @@ static void pycbd_raise(struct cbd cbd[static 1])
 	break;
     case CBD_ERULES:
     case CBD_EPATH:
+    case CBD_EFAIL:
 	PyErr_Format(PyExc_ValueError, "%s", cbd_error(cbd));
 	break;
     default:
