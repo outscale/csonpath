@@ -17,12 +17,14 @@ enum {
 	BB_CP,
 	BB_FOREACH_REF,
 	BB_IF_TYPE,
+	BB_IF_EMPTY,
 	BB_END,
 	BB_UNKNOW,
 	BB_MK_ARRAY,
 	BB_MK_OBJECT,
 	BB_SET,
-	BB_SCRIPT
+	BB_SCRIPT,
+	BB_FAIL
 };
 
 enum bb_type {
@@ -61,7 +63,7 @@ struct bb_inst {
 		} foreach;
 		struct {
 			struct csonpath *path;
-			int type;
+			int type;	/* BB_IF_TYPE only, unused by BB_IF_EMPTY */
 			int next_inst;	/* first instruction of the else block */
 			int end_inst;	/* first instruction after the whole if */
 		} if_type;
@@ -74,9 +76,7 @@ struct bb_inst {
 			struct csonpath *path;
 			struct better_bee *sub;
 		} csonpath_bb;
-		struct {
-			CSONPATH_JSON rules_line;
-		} bb_unknow;
+		CSONPATH_JSON json;
 	};
 };
 
@@ -87,6 +87,7 @@ enum bb_err {
 	BB_EPATH,	/* csonpath refused a path at compile time */
 	BB_ERUN,	/* csonpath failed while running */
 	BB_ECALLBACK,	/* the unknown-rule callback failed */
+	BB_EFAIL,	/* a `fail` instruction was executed */
 };
 
 struct better_bee {
@@ -149,6 +150,7 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 		break;
 
 	case BB_IF_TYPE:
+	case BB_IF_EMPTY:
 		csonpath_destroy(ist->if_type.path);
 		break;
 	case BB_CP:
@@ -161,10 +163,6 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 			csonpath_destroy(ist->cp.src);
 		}
 		csonpath_destroy(ist->cp.dst);
-		break;
-
-	case BB_UNKNOW:
-		CSONPATH_REMOVE(ist->bb_unknow.rules_line);
 		break;
 
 	case BB_MK_ARRAY:
@@ -180,6 +178,11 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 	case BB_SCRIPT:
 		csonpath_destroy(ist->csonpath_bb.path);
 		bb_auto_free(&ist->csonpath_bb.sub);
+		break;
+
+	case BB_UNKNOW:
+	case BB_FAIL:
+		CSONPATH_REMOVE(ist->json);
 		break;
 
 	case BB_BROKEN:
@@ -517,6 +520,41 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				goto broken;
 			iif.if_type.end_inst = (int)bb->ilst_l;
 			bb->ilst[self] = iif;
+		} else if (!strcmp(s, "if-empty")) {
+			struct bb_inst iif = {.t = BB_IF_EMPTY};
+			CSONPATH_JSON els = CSONPATH_AT(line, 3);
+			size_t self = bb->ilst_l;
+
+			BB_COMPILE_PATH(bb, iif.if_type.path,
+					BB_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+			to_destroy = iif.if_type.path;
+			if (!iif.if_type.path) goto broken;
+			if (bb_add_inst(bb, iif) < 0) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;
+			}
+			to_destroy = NULL;
+			if (bb_compile_block(bb, CSONPATH_AT(line, 2)) < 0) goto broken;
+			iif.if_type.next_inst = (int)bb->ilst_l;
+			if (els != CSONPATH_NULL && bb_compile_block(bb, els) < 0)
+				goto broken;
+			iif.if_type.end_inst = (int)bb->ilst_l;
+			bb->ilst[self] = iif;
+		} else if (!strcmp(s, "fail")) {
+			struct bb_inst ifail = {.t = BB_FAIL};
+			CSONPATH_JSON msg = CSONPATH_AT(line, 1);
+
+			if (!BB_GET_STR_STRICT(msg)) {
+				bb_fail_rule(bb, idx,
+					     "fail: message must be a string");
+				goto broken;
+			}
+			ifail.json = CSONPATH_INREF(msg);
+			if (bb_add_inst(bb, ifail) < 0) {
+				CSONPATH_REMOVE(ifail.json);
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;
+			}
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -525,7 +563,7 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 
 			if (bb_add_inst(bb, (struct bb_inst){
 						.t = BB_UNKNOW,
-						.bb_unknow.rules_line = owned}) < 0) {
+						.json = owned}) < 0) {
 				CSONPATH_REMOVE(owned);
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;
@@ -735,12 +773,37 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 		}
 		case BB_UNKNOW:
 			if (bb->unknow_callback &&
-			    bb->unknow_callback(bb, ist->bb_unknow.rules_line,
+			    bb->unknow_callback(bb, ist->json,
 						in, out, extra_roots) < 0) {
 				bb_fail(bb, BB_ECALLBACK, "callback failed");
 				return -1;
 			}
 			break;
+		case BB_IF_EMPTY:
+		{
+			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
+							     in, extra_roots);
+
+			if (CSONPATH_EXCEPTION_OCCURRED()) {
+				bb_fail(bb, BB_ERUN, "path evaluation failed");
+				return -1;
+			}
+			if (CSONPATH_IS_ARRAY(value) &&
+			    CSONPATH_ARRAY_LENGTH(value) == 0) {
+				if (bb_run_(bb, ist + 1, in, out, extra_roots) < 0)
+					return -1;
+			} else if (ist->if_type.next_inst != ist->if_type.end_inst) {
+				if (bb_run_(bb, bb->ilst + ist->if_type.next_inst,
+					    in, out, extra_roots) < 0)
+					return -1;
+			}
+			/* skips the then block (and the else block if present) */
+			ist = bb->ilst + ist->if_type.end_inst - 1;
+			break;
+		}
+		case BB_FAIL:
+			bb_fail(bb, BB_EFAIL, BB_GET_STR_STRICT(ist->json));
+			return -1;
 		}
 	}
 	return 0;

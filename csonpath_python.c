@@ -601,6 +601,7 @@ static void pybb_raise(struct better_bee bb[static 1])
 	break;
     case BB_ERULES:
     case BB_EPATH:
+    case BB_EFAIL:
 	PyErr_Format(PyExc_ValueError, "%s", bb_error(bb));
 	break;
     default:

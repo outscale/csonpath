@@ -618,6 +618,105 @@ def test_if_type_type_case_insensitive(value, type_name) -> None:
     assert data["ok"] is True
 
 
+# --- if-empty / fail -------------------------------------------------------
+
+
+def _if_empty_program() -> list:
+    return [
+        [
+            "if-empty",
+            "$.a",
+            [["set", "$.empty", True]],
+            [["set", "$.empty", False]],
+        ]
+    ]
+
+
+def test_if_empty_then() -> None:
+    data = {"a": []}
+
+    BetterBee(_if_empty_program()).run(data)
+
+    assert data == {"a": [], "empty": True}
+
+
+def test_if_empty_else() -> None:
+    data = {"a": [1]}
+
+    BetterBee(_if_empty_program()).run(data)
+
+    assert data == {"a": [1], "empty": False}
+
+
+@pytest.mark.parametrize("value", [None, 1, "x", {}, [None]])
+def test_if_empty_only_matches_empty_array(value) -> None:
+    data = {"a": value}
+
+    BetterBee(_if_empty_program()).run(data)
+
+    assert data["empty"] is False
+
+
+def test_if_empty_without_else() -> None:
+    bb = BetterBee(
+        [
+            ["if-empty", "$.a", [["set", "$.seen", True]]],
+            ["set", "$.after", True],
+        ]
+    )
+    data: dict = {"a": [1]}
+
+    bb.run(data)
+
+    assert data == {"a": [1], "after": True}
+
+
+def test_if_empty_extra_root() -> None:
+    bb = BetterBee(
+        [
+            [
+                "bb_script",
+                "$.items[*]",
+                [
+                    [
+                        "if-empty",
+                        "$1",
+                        [["set", "$[$2]", "empty"]],
+                        [["set", "$[$2]", "full"]],
+                    ]
+                ],
+            ]
+        ]
+    )
+    data = {"items": [[], [1]]}
+
+    bb.run(data)
+
+    assert data == {"items": ["empty", "full"]}
+
+
+def test_fail() -> None:
+    bb = BetterBee([["fail", "boom"]])
+
+    with pytest.raises(ValueError, match="boom"):
+        bb.run({})
+
+
+def test_fail_inside_if_empty() -> None:
+    bb = BetterBee(
+        [["if-empty", "$.a", [["fail", "empty list"]], [["set", "$.ok", True]]]]
+    )
+    data = {"a": []}
+
+    with pytest.raises(ValueError, match="empty list"):
+        bb.run(data)
+
+
+def test_fail_needs_message() -> None:
+    with pytest.raises(ValueError, match="fail"):
+        BetterBee([["fail", 42]])
+
+
 # --- non-string paths ------------------------------------------------------
 # BB_GET_STR_STRICT keeps the "NULL when not a string" contract, so a bad
 # path argument is reported instead of being stringified (json-c) or raising
@@ -634,6 +733,7 @@ def test_if_type_type_case_insensitive(value, type_name) -> None:
         [["set", 42, 1]],
         [["bb_script", 42, []]],
         [["if-type", 42, "array", []]],
+        [["if-empty", 42, []]],
     ],
 )
 def test_non_string_path(program) -> None:
