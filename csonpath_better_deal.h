@@ -17,12 +17,14 @@ enum {
 	CBD_CP,
 	CBD_FOREACH_REF,
 	CBD_IF_TYPE,
+	CBD_IF_EMPTY,
 	CBD_END,
 	CBD_UNKNOW,
 	CBD_MK_ARRAY,
 	CBD_MK_OBJECT,
 	CBD_SET,
-	CBD_SCRIPT
+	CBD_SCRIPT,
+	CBD_FAIL
 };
 
 enum cbd_type {
@@ -61,7 +63,7 @@ struct cbd_inst {
 		} foreach;
 		struct {
 			struct csonpath *path;
-			int type;
+			int type;	/* CBD_IF_TYPE only, unused by CBD_IF_EMPTY */
 			int next_inst;	/* first instruction of the else block */
 			int end_inst;	/* first instruction after the whole if */
 		} if_type;
@@ -74,9 +76,7 @@ struct cbd_inst {
 			struct csonpath *path;
 			struct cbd *sub;
 		} csonpath_cbd;
-		struct {
-			CSONPATH_JSON rules_line;
-		} cbd_unknow;
+		CSONPATH_JSON json;
 	};
 };
 
@@ -87,6 +87,7 @@ enum cbd_err {
 	CBD_EPATH,	/* csonpath refused a path at compile time */
 	CBD_ERUN,	/* csonpath failed while running */
 	CBD_ECALLBACK,	/* the unknown-rule callback failed */
+	CBD_EFAIL,	/* a `fail` instruction was executed */
 };
 
 struct cbd {
@@ -149,6 +150,7 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 		break;
 
 	case CBD_IF_TYPE:
+	case CBD_IF_EMPTY:
 		csonpath_destroy(ist->if_type.path);
 		break;
 	case CBD_CP:
@@ -161,10 +163,6 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 			csonpath_destroy(ist->cp.src);
 		}
 		csonpath_destroy(ist->cp.dst);
-		break;
-
-	case CBD_UNKNOW:
-		CSONPATH_REMOVE(ist->cbd_unknow.rules_line);
 		break;
 
 	case CBD_MK_ARRAY:
@@ -180,6 +178,11 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 	case CBD_SCRIPT:
 		csonpath_destroy(ist->csonpath_cbd.path);
 		cbd_auto_free(&ist->csonpath_cbd.sub);
+		break;
+
+	case CBD_UNKNOW:
+	case CBD_FAIL:
+		CSONPATH_REMOVE(ist->json);
 		break;
 
 	case CBD_BROKEN:
@@ -517,6 +520,41 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			iif.if_type.end_inst = (int)cbd->ilst_l;
 			cbd->ilst[self] = iif;
+		} else if (!strcmp(s, "if-empty")) {
+			struct cbd_inst iif = {.t = CBD_IF_EMPTY};
+			CSONPATH_JSON els = CSONPATH_AT(line, 3);
+			size_t self = cbd->ilst_l;
+
+			CBD_COMPILE_PATH(cbd, iif.if_type.path,
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+			to_destroy = iif.if_type.path;
+			if (!iif.if_type.path) goto broken;
+			if (cbd_add_inst(cbd, iif) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
+			to_destroy = NULL;
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0) goto broken;
+			iif.if_type.next_inst = (int)cbd->ilst_l;
+			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
+				goto broken;
+			iif.if_type.end_inst = (int)cbd->ilst_l;
+			cbd->ilst[self] = iif;
+		} else if (!strcmp(s, "fail")) {
+			struct cbd_inst ifail = {.t = CBD_FAIL};
+			CSONPATH_JSON msg = CSONPATH_AT(line, 1);
+
+			if (!CBD_GET_STR_STRICT(msg)) {
+				cbd_fail_rule(cbd, idx,
+					     "fail: message must be a string");
+				goto broken;
+			}
+			ifail.json = CSONPATH_INREF(msg);
+			if (cbd_add_inst(cbd, ifail) < 0) {
+				CSONPATH_REMOVE(ifail.json);
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
 		} else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
@@ -525,7 +563,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 
 			if (cbd_add_inst(cbd, (struct cbd_inst){
 						.t = CBD_UNKNOW,
-						.cbd_unknow.rules_line = owned}) < 0) {
+						.json = owned}) < 0) {
 				CSONPATH_REMOVE(owned);
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;
@@ -735,12 +773,37 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 		}
 		case CBD_UNKNOW:
 			if (cbd->unknow_callback &&
-			    cbd->unknow_callback(cbd, ist->cbd_unknow.rules_line,
+			    cbd->unknow_callback(cbd, ist->json,
 						in, out, extra_roots) < 0) {
 				cbd_fail(cbd, CBD_ECALLBACK, "callback failed");
 				return -1;
 			}
 			break;
+		case CBD_IF_EMPTY:
+		{
+			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
+							     in, extra_roots);
+
+			if (CSONPATH_EXCEPTION_OCCURRED()) {
+				cbd_fail(cbd, CBD_ERUN, "path evaluation failed");
+				return -1;
+			}
+			if (CSONPATH_IS_ARRAY(value) &&
+			    CSONPATH_ARRAY_LENGTH(value) == 0) {
+				if (cbd_run_(cbd, ist + 1, in, out, extra_roots) < 0)
+					return -1;
+			} else if (ist->if_type.next_inst != ist->if_type.end_inst) {
+				if (cbd_run_(cbd, cbd->ilst + ist->if_type.next_inst,
+					    in, out, extra_roots) < 0)
+					return -1;
+			}
+			/* skips the then block (and the else block if present) */
+			ist = cbd->ilst + ist->if_type.end_inst - 1;
+			break;
+		}
+		case CBD_FAIL:
+			cbd_fail(cbd, CBD_EFAIL, CBD_GET_STR_STRICT(ist->json));
+			return -1;
 		}
 	}
 	return 0;
