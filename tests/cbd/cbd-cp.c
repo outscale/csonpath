@@ -265,6 +265,20 @@ static void test_extra_roots_cleared(void)
 	json_object_put(in2);
 }
 
+static void test_non_string_path(void)
+{
+	CBD_AUTO_DEINIT struct cbd cbd = {0};
+	json_object *rules = parse("[[\"cp\", \"$.a\", 42]]");
+
+	/* json-c would stringify 42 to "42" without CBD_GET_STR_STRICT */
+	assert(cbd_compile(&cbd, rules) == -1);
+	assert(cbd.err == CBD_ERULES);
+	assert(cbd.errmsg);
+	assert(strstr(cbd.errmsg, "path must be a string"));
+
+	json_object_put(rules);
+}
+
 int main(void)
 {
 	test_cp_only();
@@ -274,5 +288,6 @@ int main(void)
 	test_foreach_ref();
 	test_foreach_ref_nested();
 	test_extra_roots_cleared();
+	test_non_string_path();
 	return 0;
 }
