@@ -24,6 +24,127 @@ def test_cp_only() -> None:
     assert data["list"] == [7, 8, 9]
 
 
+# --- listify / unlistify ---------------------------------------------------
+# Generated from bb-extra.json into bb-extra.h; they are sugar for a
+# bb_script sub-program built with if-type / if-empty / fail.
+
+
+def test_listify_native() -> None:
+    bb = BetterBee(
+        [
+            ["listify", "$.a.b"],
+        ]
+    )
+    data = {"a": {"b": 42}, "list": [7, 8, 9]}
+
+    bb.run(data)
+
+    assert data["a"]["b"] == [42]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (42, [42]),
+        ("x", ["x"]),
+        ({"k": 1}, [{"k": 1}]),
+        (None, [None]),
+        (True, [True]),
+    ],
+)
+def test_listify_wraps_non_arrays(value, expected) -> None:
+    data = {"a": value}
+
+    BetterBee([["listify", "$.a"]]).run(data)
+
+    assert data["a"] == expected
+
+
+def test_listify_is_noop_on_array() -> None:
+    data = {"a": [1, 2]}
+
+    BetterBee([["listify", "$.a"]]).run(data)
+
+    assert data == {"a": [1, 2]}
+
+
+def test_listify_many() -> None:
+    data = {"a": 1, "b": [2], "c": None}
+
+    BetterBee([["listify", "$.*"]]).run(data)
+
+    assert data == {"a": [1], "b": [2], "c": [None]}
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ([1, 2], 1),
+        ([None], None),
+        (["x"], "x"),
+        ([[1]], [1]),
+    ],
+)
+def test_unlistify_takes_first(value, expected) -> None:
+    data = {"a": value}
+
+    BetterBee([["unlistify", "$.a"]]).run(data)
+
+    assert data["a"] == expected
+
+
+@pytest.mark.parametrize("value", [1, "x", {"k": 1}, None, True])
+def test_unlistify_is_noop_on_non_arrays(value) -> None:
+    data = {"a": value}
+
+    BetterBee([["unlistify", "$.a"]]).run(data)
+
+    assert data == {"a": value}
+
+
+def test_unlistify_empty_array_raises() -> None:
+    data = {"a": []}
+
+    with pytest.raises(
+        ValueError, match=r"unlistify: cannot unlistify empty list at '\$\.a'"
+    ):
+        BetterBee([["unlistify", "$.a"]]).run(data)
+
+
+def test_listify_unlistify_roundtrip() -> None:
+    data = {"a": {"k": 1}}
+
+    BetterBee([["listify", "$.a"], ["unlistify", "$.a"]]).run(data)
+
+    assert data == {"a": {"k": 1}}
+
+
+def test_listify_inside_foreach_ref() -> None:
+    bb = BetterBee([["foreach-ref", "$.items[*]", [["listify", "$2.x"]]]])
+    data = {"items": [{"x": 1}, {"x": [2]}]}
+
+    bb.run(data)
+
+    assert data == {"items": [{"x": [1]}, {"x": [2]}]}
+
+
+def test_unlistify_inside_foreach_ref() -> None:
+    bb = BetterBee([["foreach-ref", "$.items[*]", [["unlistify", "$2.x"]]]])
+    data = {"items": [{"x": [1]}, {"x": [2, 3]}]}
+
+    bb.run(data)
+
+    assert data == {"items": [{"x": 1}, {"x": 2}]}
+
+
+def test_unlistify_empty_inside_foreach_ref_reports_rule_path() -> None:
+    bb = BetterBee([["foreach-ref", "$.items[*]", [["unlistify", "$2.x"]]]])
+    data = {"items": [{"x": []}]}
+
+    with pytest.raises(ValueError, match=r"at '\$2\.x'"):
+        bb.run(data)
+
+
 def test_cp_and_fallback() -> None:
     bb = BetterBee(
         [

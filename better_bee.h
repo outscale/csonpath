@@ -24,6 +24,8 @@ enum {
 	BB_MK_OBJECT,
 	BB_SET,
 	BB_SCRIPT,
+#define BB_EXTRA_TOK(name, _) BB_##name,
+#include "bb-extra.h"
 	BB_FAIL
 };
 
@@ -555,7 +557,40 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;
 			}
-		} else {
+		}
+#define BB_EXTRA_TOK(name, rule_code)					\
+		else if (!strcmp(s, #name)) {				\
+			struct bb_inst icb = {.t = BB_SCRIPT};		\
+			BB_AUTO_FREE struct better_bee *sub = NULL;	\
+									\
+			BB_COMPILE_PATH(bb, icb.csonpath_bb.path,	\
+					BB_GET_STR_STRICT(CSONPATH_AT(line, 1))); \
+			to_destroy = icb.csonpath_bb.path;		\
+			if (!icb.csonpath_bb.path)			\
+				goto broken;				\
+			CSONPATH_JSON rule_json = CSONPATH_NULL;	\
+			rule_code;					\
+			sub = better_bee_new(rule_json);		\
+			CSONPATH_REMOVE(rule_json);			\
+			if (!sub) {					\
+				bb_fail(bb, BB_ENOMEM, NULL);		\
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			if (sub->err != BB_EOK) {			\
+				bb_propagate_error(bb, sub,		\
+						   "bb_script: invalid sub-program"); \
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			icb.csonpath_bb.sub = sub;			\
+			if (bb_add_inst(bb, icb) < 0) {			\
+				bb_fail(bb, BB_ENOMEM, NULL);		\
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			sub = NULL;	/* ownership transferred to ilst */ \
+			to_destroy = NULL;				\
+		}
+#include "bb-extra.h"
+		else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
 			 * Rust backend (no refcount) returns a clone. */
