@@ -24,6 +24,8 @@ enum {
 	CBD_MK_OBJECT,
 	CBD_SET,
 	CBD_SCRIPT,
+#define CBD_EXTRA_TOK(name, _) CBD_##name,
+#include "cbd-extra.h"
 	CBD_FAIL
 };
 
@@ -555,7 +557,40 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;
 			}
-		} else {
+		}
+#define CBD_EXTRA_TOK(name, rule_code)					\
+		else if (!strcmp(s, #name)) {				\
+			struct cbd_inst icb = {.t = CBD_SCRIPT};		\
+			CBD_AUTO_FREE struct cbd *sub = NULL;	\
+									\
+			CBD_COMPILE_PATH(cbd, icb.csonpath_cbd.path,	\
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1))); \
+			to_destroy = icb.csonpath_cbd.path;		\
+			if (!icb.csonpath_cbd.path)			\
+				goto broken;				\
+			CSONPATH_JSON rule_json = CSONPATH_NULL;	\
+			rule_code;					\
+			sub = cbd_new(rule_json);		\
+			CSONPATH_REMOVE(rule_json);			\
+			if (!sub) {					\
+				cbd_fail(cbd, CBD_ENOMEM, NULL);		\
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			if (sub->err != CBD_EOK) {			\
+				cbd_propagate_error(cbd, sub,		\
+						   "cbd_script: invalid sub-program"); \
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			icb.csonpath_cbd.sub = sub;			\
+			if (cbd_add_inst(cbd, icb) < 0) {			\
+				cbd_fail(cbd, CBD_ENOMEM, NULL);		\
+				goto broken;	/* to_destroy owns path */ \
+			}						\
+			sub = NULL;	/* ownership transferred to ilst */ \
+			to_destroy = NULL;				\
+		}
+#include "cbd-extra.h"
+		else {
 			/* CSONPATH_INREF must hand back an owned handle: backends
 			 * with refcounts return the same object incremented, the
 			 * Rust backend (no refcount) returns a clone. */
