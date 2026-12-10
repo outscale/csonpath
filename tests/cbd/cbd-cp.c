@@ -319,6 +319,35 @@ static void test_force_cp(void)
 	json_object_put(in);
 }
 
+static void test_compile_twice_rebinds(void)
+{
+	CBD_AUTO_DEINIT struct cbd cbd = {0};
+	json_object *rules = parse("[[\"cp\", \"$.a\", \"$.b\"]]");
+	json_object *rules2 = parse("[[\"set\", \"$.c\", 3]]");
+	json_object *in = parse("{\"a\":1}");
+	json_object *in2 = parse("{}");
+
+	assert(cbd_compile(&cbd, rules) == 0);
+	assert(cbd_run(&cbd, in, NULL, NULL) == 0);
+	assert(json_object_get_int(field(in, "b")) == 1);
+	assert(cbd.ilst[0].t == CBD_CP);
+	assert(cbd.ilst[0].tp == cbd.labels[CBD_CP]);
+
+	/* cbd_compile starts with cbd_destroy: no label or instruction from
+	 * the previous program may survive into the new one */
+	assert(cbd_compile(&cbd, rules2) == 0);
+	assert(cbd.relocated == 1);
+	assert(cbd.ilst[0].t == CBD_SET);
+	assert(cbd.ilst[0].tp == cbd.labels[CBD_SET]);
+	assert(cbd_run(&cbd, in2, NULL, NULL) == 0);
+	assert(json_object_get_int(field(in2, "c")) == 3);
+
+	json_object_put(rules);
+	json_object_put(rules2);
+	json_object_put(in);
+	json_object_put(in2);
+}
+
 int main(void)
 {
 	test_cp_only();
@@ -326,6 +355,7 @@ int main(void)
 	test_set_values();
 	test_cp_and_fallback();
 	test_force_cp();
+	test_compile_twice_rebinds();
 	test_foreach_ref();
 	test_foreach_ref_nested();
 	test_extra_roots_cleared();
