@@ -245,12 +245,18 @@ static void test_extra_roots_cleared(void)
 	json_object *rels;
 
 	assert(cbd_compile(&cbd, rules) == 0);
+	/* the handler table is bound by cbd_compile, before any run */
+	assert(cbd.relocated == 1);
+	assert(cbd.ilst[0].tp == cbd.labels[CBD_FOREACH_REF]);
 	assert(cbd_run(&cbd, in, NULL, NULL) == 0);
 
 	/* compiled paths do not keep the run's $1/$2 */
 	assert(cbd.ilst[0].t == CBD_FOREACH_REF);
 	assert(cbd.ilst[0].foreach.src->extra_roots == CSONPATH_NULL);
 	assert(cbd.ilst[0].foreach.path_to_count->extra_roots == CSONPATH_NULL);
+
+	/* a run must not touch the binding made at compile time */
+	assert(cbd.ilst[0].tp == cbd.labels[CBD_FOREACH_REF]);
 
 	/* a second run on fresh input starts from scratch */
 	assert(cbd_run(&cbd, in2, NULL, NULL) == 0);
