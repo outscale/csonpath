@@ -59,7 +59,8 @@ struct better_bee;
 
 struct bb_inst {
 	int16_t f;
-	int16_t t;
+	int16_t t;		/* logical type: compiler, destroy, tests */
+	void *tp;		/* handler label (enum -> label), set by bb_add_inst */
 	union {
 		struct bb_cpinfo cp;
 		struct {
@@ -105,10 +106,16 @@ struct better_bee {
 			       CSONPATH_JSON out, CSONPATH_JSON extra_roots);
 	enum bb_err err;
 	char *errmsg;	/* owned, NULL when err is BB_ENOMEM/BB_EOK */
+	/* enum -> handler label, bound once by bb_compile (labels are
+	 * function-scoped, so the table cannot be built at file scope). */
+	void *labels[BB_FAIL + 1];
+	int relocated;	/* 1 once the label table is bound */
 };
 
 static void bb_destroy(struct better_bee bb[static 1]);
 static int bb_compile(struct better_bee bb[static 1], CSONPATH_JSON in);
+static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
+		   CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots);
 
 #define BB_AUTO_DEINIT __attribute__((cleanup(bb_destroy)))
 
@@ -211,6 +218,7 @@ static int bb_add_inst(struct better_bee bb[static 1], struct bb_inst inst)
 		bb->ilst_s = new_cap;
 	}
 
+	inst.tp = bb->labels[inst.t];
 	bb->ilst[bb->ilst_l++] = inst;
 	return 0;
 }
@@ -540,6 +548,7 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 			if (els != CSONPATH_NULL && bb_compile_block(bb, els) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)bb->ilst_l;
+			iif.tp = bb->labels[iif.t];
 			bb->ilst[self] = iif;
 		} else if (!strcmp(s, "if-empty")) {
 			struct bb_inst iif = {.t = BB_IF_EMPTY};
@@ -560,6 +569,7 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 			if (els != CSONPATH_NULL && bb_compile_block(bb, els) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)bb->ilst_l;
+			iif.tp = bb->labels[iif.t];
 			bb->ilst[self] = iif;
 		} else if (!strcmp(s, "fail")) {
 			struct bb_inst ifail = {.t = BB_FAIL};
@@ -639,7 +649,15 @@ broken:
 
 static int bb_compile(struct better_bee bb[static 1], CSONPATH_JSON in)
 {
+	struct bb_inst bind = {.t = BB_END};
+
 	bb_destroy(bb);
+	/* Bind the handler table first: the labels live inside bb_run_, so
+	 * that is the only place their addresses can be taken.  On this
+	 * first call bb_run_ only fills bb->labels and returns; every
+	 * instruction then gets its ->tp in bb_add_inst. */
+	if (bb_run_(bb, &bind, NULL, NULL, NULL) < 0)
+		return -1;
 	if (bb_compile_block(bb, in) < 0) {
 		/*
 		 * A half-built program is not safe to walk: the first
@@ -651,7 +669,10 @@ static int bb_compile(struct better_bee bb[static 1], CSONPATH_JSON in)
 		 */
 		if (bb->ilst_l) {
 			bb_destroy_inst(&bb->ilst[0]);
-			bb->ilst[0] = (struct bb_inst){.t = BB_BROKEN};
+			bb->ilst[0] = (struct bb_inst){
+				.t = BB_BROKEN,
+				.tp = bb->labels[BB_BROKEN]
+			};
 		} else if (bb_add_inst(bb, (struct bb_inst){.t = BB_BROKEN}) < 0) {
 			bb_fail(bb, BB_ENOMEM, NULL);
 		}
@@ -666,9 +687,35 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 		return -1;
 	}
 
-	for (; ist->t != BB_END; ++ist) {
-		switch (ist->t) {
-		case BB_CP:
+	/*
+	 * bb_compile calls us once, with a detached BB_END, to bind the
+	 * handler table: the labels are function-scoped, so this is the
+	 * only place their addresses can be taken.  Nothing runs on that
+	 * call; the per-instruction ->tp is then filled by bb_add_inst.
+	 */
+	if (!bb->relocated) {
+		bb->labels[BB_BROKEN] = &&l_broken;
+		bb->labels[BB_CP] = &&l_cp;
+		bb->labels[BB_FOREACH_REF] = &&l_foreach;
+		bb->labels[BB_IF_TYPE] = &&l_if_type;
+		bb->labels[BB_IF_EMPTY] = &&l_if_empty;
+		bb->labels[BB_END] = &&l_end;
+		bb->labels[BB_UNKNOW] = &&l_unknow;
+		bb->labels[BB_MK_ARRAY] = &&l_mk_array;
+		bb->labels[BB_MK_OBJECT] = &&l_mk_object;
+		bb->labels[BB_SET] = &&l_set;
+		bb->labels[BB_SCRIPT] = &&l_script;
+		bb->labels[BB_FAIL] = &&l_fail;
+
+		bb->relocated = 1;
+		return 0;
+	}
+	goto *ist->tp;
+
+l_broken:
+	return -1;
+
+l_cp:
 		{
 			int mult_pos = 0;
 			int found = 0;
@@ -710,10 +757,11 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 					return -1;
 				}
 			}
-			break;
+			++ist;
+			goto *ist->tp;
 		}
-		
-		case BB_FOREACH_REF:
+
+l_foreach:
 		{
 			CSONPATH_AUTO CSONPATH_JSON elems = NULL;
 			size_t start = 0, l, i;
@@ -770,12 +818,15 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 				}
 			}
 
-			/* body finished, or empty: skip the block; -1 = the for's ++ist */
-			ist = bb->ilst + ist->foreach.next_inst - 1;
-			break;
+			/* body finished, or empty: skip the block */
+			ist = bb->ilst + ist->foreach.next_inst;
 		}
-		case BB_MK_ARRAY:
-		case BB_MK_OBJECT:
+		/* dispatch outside of `elems` scope: an indirect goto must
+		 * not jump out of a cleanup variable's scope. */
+		goto *ist->tp;
+
+l_mk_array:
+l_mk_object:
 		{
 			CSONPATH_AUTO CSONPATH_JSON empty =
 				ist->t == BB_MK_ARRAY ? CSONPATH_NEW_ARRAY()
@@ -793,17 +844,22 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 							      : "mk-object failed");
 				return -1;
 			}
-			break;
+			++ist;
 		}
-		case BB_SET:
+		/* dispatch outside of `empty` scope (see l_foreach) */
+		goto *ist->tp;
+
+l_set:
 			if (csp_update_or_create(ist->set.dst, out, ist->set.value,
 						 extra_roots) < 0 ||
 			    CSONPATH_EXCEPTION_OCCURRED()) {
 				bb_fail(bb, BB_ERUN, "set failed");
 				return -1;
 			}
-			break;
-		case BB_SCRIPT:
+			++ist;
+			goto *ist->tp;
+
+l_script:
 		{
 			struct better_bee *sub = ist->csonpath_bb.sub;
 
@@ -814,9 +870,11 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 				bb_propagate_error(bb, sub, "bb_script failed");
 				return -1;
 			}
-			break;
+			++ist;
+			goto *ist->tp;
 		}
-		case BB_IF_TYPE:
+
+l_if_type:
 		{
 			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
 							     in, extra_roots);
@@ -834,18 +892,21 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 					return -1;
 			}
 			/* skips the then block (and the else block if present) */
-			ist = bb->ilst + ist->if_type.end_inst - 1;
-			break;
+			ist = bb->ilst + ist->if_type.end_inst;
+			goto *ist->tp;
 		}
-		case BB_UNKNOW:
+
+l_unknow:
 			if (bb->unknow_callback &&
 			    bb->unknow_callback(bb, ist->json,
 						in, out, extra_roots) < 0) {
 				bb_fail(bb, BB_ECALLBACK, "callback failed");
 				return -1;
 			}
-			break;
-		case BB_IF_EMPTY:
+			++ist;
+			goto *ist->tp;
+
+l_if_empty:
 		{
 			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
 							     in, extra_roots);
@@ -864,14 +925,15 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 					return -1;
 			}
 			/* skips the then block (and the else block if present) */
-			ist = bb->ilst + ist->if_type.end_inst - 1;
-			break;
+			ist = bb->ilst + ist->if_type.end_inst;
+			goto *ist->tp;
 		}
-		case BB_FAIL:
-			bb_fail(bb, BB_EFAIL, BB_GET_STR_STRICT(ist->json));
-			return -1;
-		}
-	}
+
+l_fail:
+	bb_fail(bb, BB_EFAIL, BB_GET_STR_STRICT(ist->json));
+	return -1;
+
+l_end:
 	return 0;
 }
 
