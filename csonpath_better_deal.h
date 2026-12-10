@@ -59,7 +59,8 @@ struct cbd;
 
 struct cbd_inst {
 	int16_t f;
-	int16_t t;
+	int16_t t;		/* logical type: compiler, destroy, tests */
+	void *tp;		/* handler label (enum -> label), set by cbd_add_inst */
 	union {
 		struct cbd_cpinfo cp;
 		struct {
@@ -105,10 +106,16 @@ struct cbd {
 			       CSONPATH_JSON out, CSONPATH_JSON extra_roots);
 	enum cbd_err err;
 	char *errmsg;	/* owned, NULL when err is CBD_ENOMEM/CBD_EOK */
+	/* enum -> handler label, bound once by cbd_compile (labels are
+	 * function-scoped, so the table cannot be built at file scope). */
+	void *labels[CBD_FAIL + 1];
+	int relocated;	/* 1 once the label table is bound */
 };
 
 static void cbd_destroy(struct cbd cbd[static 1]);
 static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in);
+static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1],
+		   CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots);
 
 #define CBD_AUTO_DEINIT __attribute__((cleanup(cbd_destroy)))
 
@@ -211,6 +218,7 @@ static int cbd_add_inst(struct cbd cbd[static 1], struct cbd_inst inst)
 		cbd->ilst_s = new_cap;
 	}
 
+	inst.tp = cbd->labels[inst.t];
 	cbd->ilst[cbd->ilst_l++] = inst;
 	return 0;
 }
@@ -540,6 +548,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)cbd->ilst_l;
+			iif.tp = cbd->labels[iif.t];
 			cbd->ilst[self] = iif;
 		} else if (!strcmp(s, "if-empty")) {
 			struct cbd_inst iif = {.t = CBD_IF_EMPTY};
@@ -560,6 +569,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)cbd->ilst_l;
+			iif.tp = cbd->labels[iif.t];
 			cbd->ilst[self] = iif;
 		} else if (!strcmp(s, "fail")) {
 			struct cbd_inst ifail = {.t = CBD_FAIL};
@@ -639,7 +649,15 @@ broken:
 
 static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 {
+	struct cbd_inst bind = {.t = CBD_END};
+
 	cbd_destroy(cbd);
+	/* Bind the handler table first: the labels live inside cbd_run_, so
+	 * that is the only place their addresses can be taken.  On this
+	 * first call cbd_run_ only fills cbd->labels and returns; every
+	 * instruction then gets its ->tp in cbd_add_inst. */
+	if (cbd_run_(cbd, &bind, NULL, NULL, NULL) < 0)
+		return -1;
 	if (cbd_compile_block(cbd, in) < 0) {
 		/*
 		 * A half-built program is not safe to walk: the first
@@ -651,7 +669,10 @@ static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 		 */
 		if (cbd->ilst_l) {
 			cbd_destroy_inst(&cbd->ilst[0]);
-			cbd->ilst[0] = (struct cbd_inst){.t = CBD_BROKEN};
+			cbd->ilst[0] = (struct cbd_inst){
+				.t = CBD_BROKEN,
+				.tp = cbd->labels[CBD_BROKEN]
+			};
 		} else if (cbd_add_inst(cbd, (struct cbd_inst){.t = CBD_BROKEN}) < 0) {
 			cbd_fail(cbd, CBD_ENOMEM, NULL);
 		}
@@ -666,9 +687,35 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 		return -1;
 	}
 
-	for (; ist->t != CBD_END; ++ist) {
-		switch (ist->t) {
-		case CBD_CP:
+	/*
+	 * cbd_compile calls us once, with a detached CBD_END, to bind the
+	 * handler table: the labels are function-scoped, so this is the
+	 * only place their addresses can be taken.  Nothing runs on that
+	 * call; the per-instruction ->tp is then filled by cbd_add_inst.
+	 */
+	if (!cbd->relocated) {
+		cbd->labels[CBD_BROKEN] = &&l_broken;
+		cbd->labels[CBD_CP] = &&l_cp;
+		cbd->labels[CBD_FOREACH_REF] = &&l_foreach;
+		cbd->labels[CBD_IF_TYPE] = &&l_if_type;
+		cbd->labels[CBD_IF_EMPTY] = &&l_if_empty;
+		cbd->labels[CBD_END] = &&l_end;
+		cbd->labels[CBD_UNKNOW] = &&l_unknow;
+		cbd->labels[CBD_MK_ARRAY] = &&l_mk_array;
+		cbd->labels[CBD_MK_OBJECT] = &&l_mk_object;
+		cbd->labels[CBD_SET] = &&l_set;
+		cbd->labels[CBD_SCRIPT] = &&l_script;
+		cbd->labels[CBD_FAIL] = &&l_fail;
+
+		cbd->relocated = 1;
+		return 0;
+	}
+	goto *ist->tp;
+
+l_broken:
+	return -1;
+
+l_cp:
 		{
 			int mult_pos = 0;
 			int found = 0;
@@ -710,10 +757,11 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 					return -1;
 				}
 			}
-			break;
+			++ist;
+			goto *ist->tp;
 		}
-		
-		case CBD_FOREACH_REF:
+
+l_foreach:
 		{
 			CSONPATH_AUTO CSONPATH_JSON elems = NULL;
 			size_t start = 0, l, i;
@@ -770,12 +818,15 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				}
 			}
 
-			/* body finished, or empty: skip the block; -1 = the for's ++ist */
-			ist = cbd->ilst + ist->foreach.next_inst - 1;
-			break;
+			/* body finished, or empty: skip the block */
+			ist = cbd->ilst + ist->foreach.next_inst;
 		}
-		case CBD_MK_ARRAY:
-		case CBD_MK_OBJECT:
+		/* dispatch outside of `elems` scope: an indirect goto must
+		 * not jump out of a cleanup variable's scope. */
+		goto *ist->tp;
+
+l_mk_array:
+l_mk_object:
 		{
 			CSONPATH_AUTO CSONPATH_JSON empty =
 				ist->t == CBD_MK_ARRAY ? CSONPATH_NEW_ARRAY()
@@ -793,17 +844,22 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 							      : "mk-object failed");
 				return -1;
 			}
-			break;
+			++ist;
 		}
-		case CBD_SET:
+		/* dispatch outside of `empty` scope (see l_foreach) */
+		goto *ist->tp;
+
+l_set:
 			if (csp_update_or_create(ist->set.dst, out, ist->set.value,
 						 extra_roots) < 0 ||
 			    CSONPATH_EXCEPTION_OCCURRED()) {
 				cbd_fail(cbd, CBD_ERUN, "set failed");
 				return -1;
 			}
-			break;
-		case CBD_SCRIPT:
+			++ist;
+			goto *ist->tp;
+
+l_script:
 		{
 			struct cbd *sub = ist->csonpath_cbd.sub;
 
@@ -814,9 +870,11 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				cbd_propagate_error(cbd, sub, "cbd_script failed");
 				return -1;
 			}
-			break;
+			++ist;
+			goto *ist->tp;
 		}
-		case CBD_IF_TYPE:
+
+l_if_type:
 		{
 			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
 							     in, extra_roots);
@@ -834,18 +892,21 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 					return -1;
 			}
 			/* skips the then block (and the else block if present) */
-			ist = cbd->ilst + ist->if_type.end_inst - 1;
-			break;
+			ist = cbd->ilst + ist->if_type.end_inst;
+			goto *ist->tp;
 		}
-		case CBD_UNKNOW:
+
+l_unknow:
 			if (cbd->unknow_callback &&
 			    cbd->unknow_callback(cbd, ist->json,
 						in, out, extra_roots) < 0) {
 				cbd_fail(cbd, CBD_ECALLBACK, "callback failed");
 				return -1;
 			}
-			break;
-		case CBD_IF_EMPTY:
+			++ist;
+			goto *ist->tp;
+
+l_if_empty:
 		{
 			CSONPATH_JSON value = csp_find_first(ist->if_type.path,
 							     in, extra_roots);
@@ -864,14 +925,15 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 					return -1;
 			}
 			/* skips the then block (and the else block if present) */
-			ist = cbd->ilst + ist->if_type.end_inst - 1;
-			break;
+			ist = cbd->ilst + ist->if_type.end_inst;
+			goto *ist->tp;
 		}
-		case CBD_FAIL:
-			cbd_fail(cbd, CBD_EFAIL, CBD_GET_STR_STRICT(ist->json));
-			return -1;
-		}
-	}
+
+l_fail:
+	cbd_fail(cbd, CBD_EFAIL, CBD_GET_STR_STRICT(ist->json));
+	return -1;
+
+l_end:
 	return 0;
 }
 
