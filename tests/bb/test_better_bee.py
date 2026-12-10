@@ -891,6 +891,47 @@ def test_fail_needs_message() -> None:
         BetterBee([["fail", 42]])
 
 
+# --- reuse / mixed dispatch ------------------------------------------------
+# One program (one bound label table) reused on several payloads; each run
+# takes both branches of if-type and goes through force-cp + bb_script.
+
+
+def test_program_reused_across_payloads() -> None:
+    bb = BetterBee(
+        [
+            [
+                "foreach-ref",
+                "$.items[*]",
+                [
+                    [
+                        "if-type",
+                        "$2",
+                        "integer",
+                        [["force-cp", "$2", "$.out[$1].n"]],
+                        [["force-cp", "$2", "$.out[$1].s"]],
+                    ]
+                ],
+                "$.out",
+            ],
+            [
+                "bb_script",
+                "$.extra[*]",
+                [["mk-object", "$[$2]"], ["cp", "$1", "$[$2].v"]],
+            ],
+        ]
+    )
+    numbers = {"items": [1, 2], "extra": [7]}
+    strings = {"items": ["a"], "extra": []}
+
+    bb.run(numbers)
+    bb.run(strings)
+
+    assert numbers["out"] == [{"n": 1}, {"n": 2}]
+    assert numbers["extra"] == [{"v": 7}]
+    assert strings["out"] == [{"s": "a"}]
+    assert strings["extra"] == []
+
+
 # --- non-string paths ------------------------------------------------------
 # BB_GET_STR_STRICT keeps the "NULL when not a string" contract, so a bad
 # path argument is reported instead of being stringified (json-c) or raising

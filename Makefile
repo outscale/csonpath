@@ -15,7 +15,7 @@ bench:
 bench-clean:
 	make -C bench clean
 
-.PHONY: all clean tests pip-dev pip-dev bench bench-clean tests-cli tests-rust cov
+.PHONY: all clean tests pip-dev pip-dev bench bench-clean tests-cli tests-rust bb-tests cov
 
 CFLAGS+= -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -O0 -g
 
@@ -95,8 +95,26 @@ tests-c: test-json-c-get-a test-json-update test-json-filter test-json-filter-ex
 	./test-json-long-deep-keys
 	./test-json-repro-filter-walker 2>/dev/null
 
-bb-tests:
-	$(CC) $(CFLAGS) tests/bb/better-bee-cp.c -o bb-cp -I./ $(JSON_C_CFLAGS) $(JSON_C_LDFLAGS)
+# BetterBee native tests.  -O2 is the default because the computed-goto
+# dispatch is optimisation-sensitive (label merging, jump threading); use
+# `make BB_OPT=-O0 bb-tests` to debug.
+BB_DEPS   = better_bee.h bb-extra.h csonpath_json-c.h csonpath.h csonpath_do.h
+BB_OPT   ?= -O2
+BB_CFLAGS = $(CFLAGS) $(BB_OPT) -I./ $(JSON_C_CFLAGS)
+
+bb-cp: tests/bb/better-bee-cp.c $(BB_DEPS)
+	$(CC) $(BB_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
+
+bb-error: tests/bb/better-bee-error.c $(BB_DEPS)
+	$(CC) $(BB_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
+
+bb-dispatch: tests/bb/better-bee-dispatch.c $(BB_DEPS)
+	$(CC) $(BB_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
+
+bb-tests: bb-dispatch bb-cp bb-error
+	./bb-cp
+	./bb-error
+	./bb-dispatch
 
 csonpath: cli/csonpath_cli.c csonpath_json-c.h csonpath.h csonpath_do.h
 	$(CC) cli/csonpath_cli.c $(EXTRA_FILES) $(JSON_C_CFLAGS) $(CFLAGS) -I./ -o csonpath $(JSON_C_LDFLAGS) $(LDFLAGS)
@@ -136,10 +154,10 @@ cov:
 	@echo "  coverage-py/index.html"
 	@echo "  coverage-rust/html/index.html"
 
-tests: tests-py tests-c tests-cli tests-rust
+tests: tests-py tests-c bb-tests tests-cli tests-rust
 
 clean:
-	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath bb-cp
+	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath bb-cp bb-error bb-dispatch
 	find . -name '*.gcda' -delete
 	find . -name '*.gcno' -delete
 
