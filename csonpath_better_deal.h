@@ -39,7 +39,10 @@ enum cbd_type {
 };
 
 enum {
-	CBD_FLAG_MULT_SRCS = (1 << 0)
+	CBD_FLAG_MULT_SRCS = (1 << 0),
+	/* force-cp: when no source yields a non-null value, write fallback
+	 * to the destination instead of skipping it. */
+	CBD_FLAG_FORCE = (1 << 1),
 };
 
 struct cbd_cpinfo {
@@ -49,6 +52,7 @@ struct cbd_cpinfo {
 	};
 	struct csonpath *dst;
 	int nb_srcs;
+	CSONPATH_JSON fallback;	/* owned, CBD_FLAG_FORCE only */
 };
 
 struct cbd;
@@ -165,6 +169,8 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 			csonpath_destroy(ist->cp.src);
 		}
 		csonpath_destroy(ist->cp.dst);
+		if (ist->f & CBD_FLAG_FORCE)
+			CSONPATH_REMOVE(ist->cp.fallback);
 		break;
 
 	case CBD_MK_ARRAY:
@@ -351,10 +357,11 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			cbd_fail_rule(cbd, idx, "name must be a string");
 			goto broken;
 		}
-		if (!strcmp(s, "cp")) {
+		if (!strcmp(s, "cp") || !strcmp(s, "force-cp")) {
 			struct cbd_inst icp = {.t=CBD_CP};
 			CSONPATH_JSON src = CSONPATH_AT(line, 1);
 			struct csonpath *dst;
+			int force = !strcmp(s, "force-cp");
 
 			CBD_COMPILE_PATH(cbd, dst,
 					CBD_GET_STR_STRICT(CSONPATH_AT(line, 2)));
@@ -394,6 +401,16 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 					goto broken;
 			}
 			icp.cp.dst = dst;
+			if (force) {
+				/* force-cp writes `fallback` when every source is
+				 * missing or null; default is a JSON null. */
+				icp.f |= CBD_FLAG_FORCE;
+				if (CSONPATH_ARRAY_LENGTH(line) > 3)
+					icp.cp.fallback = CSONPATH_INREF(
+						CSONPATH_AT(line, 3));
+				else
+					icp.cp.fallback = CSONPATH_NEW_NULL();
+			}
 			if (cbd_add_inst(cbd, icp) < 0) {
 				if (icp.f & CBD_FLAG_MULT_SRCS) {
 					for (int i = 0; i < icp.cp.nb_srcs; ++i)
@@ -402,6 +419,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				} else {
 					CSONPATH_FUNC(csonpath_destroy)(icp.cp.src);
 				}
+				if (icp.f & CBD_FLAG_FORCE)
+					CSONPATH_REMOVE(icp.cp.fallback);
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
 			}
@@ -652,13 +671,14 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 		case CBD_CP:
 		{
 			int mult_pos = 0;
+			int found = 0;
 			struct csonpath *cp_src;
 			CSONPATH_JSON r;
 
 		cp_again:
 			if (ist->f & CBD_FLAG_MULT_SRCS) {
 				if (mult_pos >= ist->cp.nb_srcs)
-					break;
+					goto cp_fallback;
 				cp_src = ist->cp.srcs[mult_pos++];
 			} else {
 				cp_src = ist->cp.src;
@@ -670,6 +690,7 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				return -1;
 			}
 			if (!CSONPATH_IS_NULL(r)) {
+				found = 1;
 				if (csp_update_or_create(ist->cp.dst, out, r,
 							 extra_roots) < 0 ||
 				    CSONPATH_EXCEPTION_OCCURRED()) {
@@ -678,6 +699,16 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 				}
 			} else if (ist->f & CBD_FLAG_MULT_SRCS) {
 				goto cp_again;
+			}
+		cp_fallback:
+			if (!found && (ist->f & CBD_FLAG_FORCE)) {
+				if (csp_update_or_create(ist->cp.dst, out,
+							 ist->cp.fallback,
+							 extra_roots) < 0 ||
+				    CSONPATH_EXCEPTION_OCCURRED()) {
+					cbd_fail(cbd, CBD_ERUN, "force-cp failed");
+					return -1;
+				}
 			}
 			break;
 		}
