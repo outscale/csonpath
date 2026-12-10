@@ -279,12 +279,47 @@ static void test_non_string_path(void)
 	json_object_put(rules);
 }
 
+static void test_force_cp(void)
+{
+	BB_AUTO_DEINIT struct better_bee bb = {0};
+	json_object *rules = parse(
+		"[[\"force-cp\", \"$.present\", \"$.out.present\"],"
+		" [\"force-cp\", \"$.null\",    \"$.out.null\", \"fb\"],"
+		" [\"force-cp\", \"$.missing\", \"$.out.missing\"],"
+		" [\"force-cp\", [\"$.p1\", \"$.p2\"], \"$.out.multi\"],"
+		" [\"force-cp\", [\"$.m1\", \"$.m2\"], \"$.out.none\", 7]]");
+	json_object *in = parse(
+		"{\"present\":42,\"null\":null,\"p1\":null,\"p2\":5}");
+
+	fallback_calls = 0;
+	assert(bb_compile(&bb, rules) == 0);
+	bb.unknow_callback = fallback;
+	assert(bb_run(&bb, in, NULL, NULL) == 0);
+
+	/* native: the unknown-rule callback must not be involved */
+	assert(fallback_calls == 0);
+
+	assert(json_object_get_int(field(field(in, "out"), "present")) == 42);
+	assert(!strcmp(json_object_get_string(field(field(in, "out"), "null")),
+		       "fb"));
+	/* the default fallback is an explicit JSON null, not a missing key */
+	assert(has(field(in, "out"), "missing"));
+	assert(field(field(in, "out"), "missing") == NULL);
+	/* first non-null source wins; all-missing uses the literal fallback */
+	assert(json_object_get_int(field(field(in, "out"), "multi")) == 5);
+	assert(json_object_get_int(field(field(in, "out"), "none")) == 7);
+
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 int main(void)
 {
 	test_cp_only();
 	test_mk_array_and_object();
 	test_set_values();
 	test_cp_and_fallback();
+	test_force_cp();
 	test_foreach_ref();
 	test_foreach_ref_nested();
 	test_extra_roots_cleared();

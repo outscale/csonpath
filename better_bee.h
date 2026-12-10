@@ -39,7 +39,10 @@ enum bb_type {
 };
 
 enum {
-	BB_FLAG_MULT_SRCS = (1 << 0)
+	BB_FLAG_MULT_SRCS = (1 << 0),
+	/* force-cp: when no source yields a non-null value, write fallback
+	 * to the destination instead of skipping it. */
+	BB_FLAG_FORCE = (1 << 1),
 };
 
 struct bb_cpinfo {
@@ -49,6 +52,7 @@ struct bb_cpinfo {
 	};
 	struct csonpath *dst;
 	int nb_srcs;
+	CSONPATH_JSON fallback;	/* owned, BB_FLAG_FORCE only */
 };
 
 struct better_bee;
@@ -165,6 +169,8 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 			csonpath_destroy(ist->cp.src);
 		}
 		csonpath_destroy(ist->cp.dst);
+		if (ist->f & BB_FLAG_FORCE)
+			CSONPATH_REMOVE(ist->cp.fallback);
 		break;
 
 	case BB_MK_ARRAY:
@@ -351,10 +357,11 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 			bb_fail_rule(bb, idx, "name must be a string");
 			goto broken;
 		}
-		if (!strcmp(s, "cp")) {
+		if (!strcmp(s, "cp") || !strcmp(s, "force-cp")) {
 			struct bb_inst icp = {.t=BB_CP};
 			CSONPATH_JSON src = CSONPATH_AT(line, 1);
 			struct csonpath *dst;
+			int force = !strcmp(s, "force-cp");
 
 			BB_COMPILE_PATH(bb, dst,
 					BB_GET_STR_STRICT(CSONPATH_AT(line, 2)));
@@ -394,6 +401,16 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 					goto broken;
 			}
 			icp.cp.dst = dst;
+			if (force) {
+				/* force-cp writes `fallback` when every source is
+				 * missing or null; default is a JSON null. */
+				icp.f |= BB_FLAG_FORCE;
+				if (CSONPATH_ARRAY_LENGTH(line) > 3)
+					icp.cp.fallback = CSONPATH_INREF(
+						CSONPATH_AT(line, 3));
+				else
+					icp.cp.fallback = CSONPATH_NEW_NULL();
+			}
 			if (bb_add_inst(bb, icp) < 0) {
 				if (icp.f & BB_FLAG_MULT_SRCS) {
 					for (int i = 0; i < icp.cp.nb_srcs; ++i)
@@ -402,6 +419,8 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				} else {
 					CSONPATH_FUNC(csonpath_destroy)(icp.cp.src);
 				}
+				if (icp.f & BB_FLAG_FORCE)
+					CSONPATH_REMOVE(icp.cp.fallback);
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
 			}
@@ -652,13 +671,14 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 		case BB_CP:
 		{
 			int mult_pos = 0;
+			int found = 0;
 			struct csonpath *cp_src;
 			CSONPATH_JSON r;
 
 		cp_again:
 			if (ist->f & BB_FLAG_MULT_SRCS) {
 				if (mult_pos >= ist->cp.nb_srcs)
-					break;
+					goto cp_fallback;
 				cp_src = ist->cp.srcs[mult_pos++];
 			} else {
 				cp_src = ist->cp.src;
@@ -670,6 +690,7 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 				return -1;
 			}
 			if (!CSONPATH_IS_NULL(r)) {
+				found = 1;
 				if (csp_update_or_create(ist->cp.dst, out, r,
 							 extra_roots) < 0 ||
 				    CSONPATH_EXCEPTION_OCCURRED()) {
@@ -678,6 +699,16 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 				}
 			} else if (ist->f & BB_FLAG_MULT_SRCS) {
 				goto cp_again;
+			}
+		cp_fallback:
+			if (!found && (ist->f & BB_FLAG_FORCE)) {
+				if (csp_update_or_create(ist->cp.dst, out,
+							 ist->cp.fallback,
+							 extra_roots) < 0 ||
+				    CSONPATH_EXCEPTION_OCCURRED()) {
+					bb_fail(bb, BB_ERUN, "force-cp failed");
+					return -1;
+				}
 			}
 			break;
 		}

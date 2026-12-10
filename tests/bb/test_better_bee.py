@@ -24,6 +24,59 @@ def test_cp_only() -> None:
     assert data["list"] == [7, 8, 9]
 
 
+# --- force-cp --------------------------------------------------------------
+# Same contract as the Python rule: copy the first non-null source, or write
+# the fallback (a JSON null when absent) when every source is missing/null.
+
+
+def test_force_cp_copies_existing_value() -> None:
+    data = {"a": 1}
+
+    BetterBee([["force-cp", "$.a", "$.b"]]).run(data)
+
+    assert data == {"a": 1, "b": 1}
+
+
+def test_force_cp_writes_null_when_missing() -> None:
+    data: dict = {}
+
+    BetterBee([["force-cp", "$.missing", "$.b"]]).run(data)
+
+    assert data == {"b": None}
+
+
+def test_force_cp_writes_null_when_source_is_null() -> None:
+    data = {"a": None}
+
+    BetterBee([["force-cp", "$.a", "$.b"]]).run(data)
+
+    assert data == {"a": None, "b": None}
+
+
+def test_force_cp_literal_fallback() -> None:
+    data: dict = {}
+
+    BetterBee([["force-cp", "$.missing", "$.b", "fallback"]]).run(data)
+
+    assert data == {"b": "fallback"}
+
+
+def test_force_cp_multi_source_first_non_null() -> None:
+    data = {"a": None, "b": 2}
+
+    BetterBee([["force-cp", ["$.a", "$.missing", "$.b"], "$.out"]]).run(data)
+
+    assert data["out"] == 2
+
+
+def test_force_cp_multi_source_all_missing_uses_fallback() -> None:
+    data: dict = {}
+
+    BetterBee([["force-cp", ["$.a", "$.b"], "$.out", 7]]).run(data)
+
+    assert data["out"] == 7
+
+
 # --- listify / unlistify ---------------------------------------------------
 # Generated from bb-extra.json into bb-extra.h; they are sugar for a
 # bb_script sub-program built with if-type / if-empty / fail.
@@ -849,6 +902,7 @@ def test_fail_needs_message() -> None:
     [
         [["cp", "$.a", 42]],
         [["cp", 42, "$.b"]],
+        [["force-cp", 42, "$.b"]],
         [["foreach-ref", 42, [["set", "$.x", 1]]]],
         [["mk-array", 42]],
         [["set", 42, 1]],
