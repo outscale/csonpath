@@ -1456,12 +1456,21 @@ need_reloop_in = 0;
 
 #define CSONPATH_DO_FIND_ALL_OUT return nb_res;
 
-#define CSONPATH_DO_FILTER_FIND nb_res += tret;
+/*
+ * Removing through a filter mutates the array being iterated.  On the
+ * backends that compact on removal the next element shifts into the
+ * removed index, so resuming at index + 1 skipped it; on the Python
+ * backend the loop then iterated a freed object and crashed.  Restart
+ * the filter loop, as the wildcard and range paths already do.
+ */
+#define CSONPATH_DO_FILTER_FIND do {					\
+	if (tret < 0) return tret;					\
+	CSONPATH_GOTO_ON_RELOOP(filter_again);				\
+    } while (0)
 
 #define CSONPATH_DO_FIND_ALL ({					\
 	    if (tret < 0) return -1;				\
-	    nb_res += tret;					\
-	    if (need_reloop_in){ goto again; };			\
+	    CSONPATH_GOTO_ON_RELOOP(again);			\
 	})
 
 #define CSONPATH_DO_RANGE ({						\
@@ -1484,8 +1493,7 @@ need_reloop_in = 0;
     int need_reloop_in;				\
 range_again:
 
-#define CSONPATH_DO_FILTER_PRE_LOOP		\
-	int need_reloop_in;
+#define CSONPATH_DO_FILTER_PRE_LOOP CSONPATH_PREPARE_RELOOP(filter_again)
 
 #define CSONPATH_DO_FIND_ALL_PRE_LOOP		\
 	int need_reloop_in;			\
