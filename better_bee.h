@@ -22,6 +22,7 @@ enum {
 	BB_UNKNOW,
 	BB_MK_ARRAY,
 	BB_MK_OBJECT,
+	BB_RM,
 	BB_SET,
 	BB_SCRIPT,
 #define BB_EXTRA_TOK(name, _) BB_##name,
@@ -74,7 +75,7 @@ struct bb_inst {
 			int next_inst;	/* first instruction of the else block */
 			int end_inst;	/* first instruction after the whole if */
 		} if_type;
-		struct csonpath *mk;	/* BB_MK_ARRAY / BB_MK_OBJECT destination */
+		struct csonpath *path;	/* BB_MK_ARRAY / BB_MK_OBJECT / BB_RM */
 		struct {
 			CSONPATH_JSON value;	/* owned constant from the rule */
 			struct csonpath *dst;
@@ -182,7 +183,8 @@ static inline void bb_destroy_inst(struct bb_inst ist[static 1])
 
 	case BB_MK_ARRAY:
 	case BB_MK_OBJECT:
-		csonpath_destroy(ist->mk);
+	case BB_RM:
+		csonpath_destroy(ist->path);
 		break;
 
 	case BB_SET:
@@ -467,14 +469,14 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 							    : BB_MK_OBJECT
 			};
 
-			BB_COMPILE_PATH(bb, imk.mk,
+			BB_COMPILE_PATH(bb, imk.path,
 					BB_GET_STR_STRICT(CSONPATH_AT(line, 1)));
-			to_destroy = imk.mk;
-			if (!imk.mk)
+			to_destroy = imk.path;
+			if (!imk.path)
 				goto broken;
 			if (bb_add_inst(bb, imk) < 0) {
 				bb_fail(bb, BB_ENOMEM, NULL);
-				goto broken;	/* to_destroy still owns dst */
+				goto broken;	/* to_destroy still owns path */
 			}
 			to_destroy = NULL;
 		} else if (!strcmp(s, "set") || !strcmp(s, "change-val")) {
@@ -496,6 +498,19 @@ static int bb_compile_block(struct better_bee bb[static 1], CSONPATH_JSON in)
 				CSONPATH_REMOVE(iset.set.value);
 				bb_fail(bb, BB_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
+		} else if (!strcmp(s, "rm")) {
+			struct bb_inst irm = {.t = BB_RM};
+
+			BB_COMPILE_PATH(bb, irm.path,
+					BB_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+			to_destroy = irm.path;
+			if (!irm.path)
+				goto broken;
+			if (bb_add_inst(bb, irm) < 0) {
+				bb_fail(bb, BB_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns path */
 			}
 			to_destroy = NULL;
 		} else if (!strcmp(s, "bb_script")) {
@@ -703,6 +718,7 @@ static int bb_run_(struct better_bee bb[static 1], struct bb_inst ist[static 1],
 		bb->labels[BB_UNKNOW] = &&l_unknow;
 		bb->labels[BB_MK_ARRAY] = &&l_mk_array;
 		bb->labels[BB_MK_OBJECT] = &&l_mk_object;
+		bb->labels[BB_RM] = &&l_rm;
 		bb->labels[BB_SET] = &&l_set;
 		bb->labels[BB_SCRIPT] = &&l_script;
 		bb->labels[BB_FAIL] = &&l_fail;
@@ -836,7 +852,7 @@ l_mk_object:
 				bb_fail(bb, BB_ENOMEM, NULL);
 				return -1;
 			}
-			if (csp_update_or_create(ist->mk, out, empty,
+			if (csp_update_or_create(ist->path, out, empty,
 						 extra_roots) < 0 ||
 			    CSONPATH_EXCEPTION_OCCURRED()) {
 				bb_fail(bb, BB_ERUN,
@@ -847,6 +863,21 @@ l_mk_object:
 			++ist;
 		}
 		/* dispatch outside of `empty` scope (see l_foreach) */
+		goto *ist->tp;
+
+l_rm:
+		if (out != in) {
+			/* CDJ's rm only supports in-place deletion. */
+			bb_fail(bb, BB_ERUN,
+				"rm: separate output is not supported");
+			return -1;
+		}
+		if (csp_remove(ist->path, out, extra_roots) < 0 ||
+		    CSONPATH_EXCEPTION_OCCURRED()) {
+			bb_fail(bb, BB_ERUN, "rm failed");
+			return -1;
+		}
+		++ist;
 		goto *ist->tp;
 
 l_set:

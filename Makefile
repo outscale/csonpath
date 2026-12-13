@@ -111,9 +111,13 @@ bb-error: tests/bb/better-bee-error.c $(BB_DEPS)
 bb-dispatch: tests/bb/better-bee-dispatch.c $(BB_DEPS)
 	$(CC) $(BB_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
 
-bb-tests: bb-dispatch bb-cp bb-error
+bb-rm: tests/bb/better-bee-rm.c $(BB_DEPS)
+	$(CC) $(BB_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
+
+bb-tests: bb-dispatch bb-cp bb-error bb-rm
 	./bb-cp
 	./bb-error
+	./bb-rm
 	./bb-dispatch
 
 csonpath: cli/csonpath_cli.c csonpath_json-c.h csonpath.h csonpath_do.h
@@ -157,7 +161,7 @@ cov:
 tests: tests-py tests-c bb-tests tests-cli tests-rust
 
 clean:
-	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath bb-cp bb-error bb-dispatch
+	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath bb-cp bb-error bb-rm bb-dispatch
 	find . -name '*.gcda' -delete
 	find . -name '*.gcno' -delete
 

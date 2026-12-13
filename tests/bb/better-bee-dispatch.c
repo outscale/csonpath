@@ -46,6 +46,7 @@ static const char *ALL_RULES =
 	" [\"set\", \"$.d\", 4],"
 	" [\"mk-array\", \"$.e\"],"
 	" [\"mk-object\", \"$.f\"],"
+	" [\"rm\", \"$.z\"],"
 	" [\"foreach-ref\", \"$.l[*]\", [[\"cp\", \"$2\", \"$.g[$1]\"]], \"$.g\"],"
 	" [\"if-type\", \"$.a\", \"integer\", [[\"set\", \"$.i\", true]], []],"
 	" [\"if-empty\", \"$.e\", [[\"set\", \"$.j\", 1]], []],"
@@ -83,6 +84,7 @@ static void test_labels_bound_at_compile(void)
 	assert(seen[BB_UNKNOW]);
 	assert(seen[BB_MK_ARRAY]);
 	assert(seen[BB_MK_OBJECT]);
+	assert(seen[BB_RM]);
 	assert(seen[BB_SET]);
 	assert(seen[BB_SCRIPT]);
 

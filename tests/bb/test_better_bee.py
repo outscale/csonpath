@@ -77,6 +77,79 @@ def test_force_cp_multi_source_all_missing_uses_fallback() -> None:
     assert data["out"] == 7
 
 
+# --- rm --------------------------------------------------------------------
+# Native delete: same semantics as the CDJ rule, in-place only.  The Python
+# backend compacts arrays (the json-c one leaves null holes instead), and
+# filters re-loop so consecutive matches are all removed.
+
+
+def test_rm_native_object() -> None:
+    bb = BetterBee([["rm", "$.a.b"], ["rm", "$.missing"], ["rm", "$"]])
+
+    def fallback(line, json_in, json_out, extra_roots) -> None:
+        raise AssertionError(f"rm went through the callback: {line}")
+
+    bb.set_callback(fallback)
+    data = {"a": {"b": 1, "keep": 2}, "top": 3}
+
+    bb.run(data)
+
+    assert data == {"a": {"keep": 2}, "top": 3}
+
+
+def test_rm_array_compacts() -> None:
+    data = {"items": ["a", "b", "c"]}
+
+    BetterBee([["rm", "$.items[1]"]]).run(data)
+
+    assert data == {"items": ["a", "c"]}
+
+
+def test_rm_wildcard_empties() -> None:
+    data = {"items": [1, 2, 3]}
+
+    BetterBee([["rm", "$.items[*]"]]).run(data)
+
+    assert data == {"items": []}
+
+
+def test_rm_filter_reloops() -> None:
+    data = {
+        "users": [
+            {"type": "a", "n": 1},
+            {"type": "a", "n": 2},
+            {"type": "b", "n": 3},
+        ]
+    }
+
+    BetterBee([["rm", '$.users[?type == "a"]']]).run(data)
+
+    assert data == {"users": [{"type": "b", "n": 3}]}
+
+
+def test_rm_extra_roots() -> None:
+    bb = BetterBee(
+        [["foreach-ref", "$.items[*]", [["rm", "$2.drop"]]]]
+    )
+    data = {"items": [{"drop": 1, "keep": 2}, {"drop": 3, "keep": 4}]}
+
+    bb.run(data)
+
+    assert data == {"items": [{"keep": 2}, {"keep": 4}]}
+
+
+def test_rm_separate_output_raises() -> None:
+    bb = BetterBee([["rm", "$.a"]])
+    json_in = {"a": 1}
+    json_out: dict = {}
+
+    with pytest.raises(RuntimeError, match="separate output"):
+        bb.run(json_in, json_out)
+
+    assert json_in == {"a": 1}
+    assert json_out == {}
+
+
 # --- listify / unlistify ---------------------------------------------------
 # Generated from bb-extra.json into bb-extra.h; they are sugar for a
 # bb_script sub-program built with if-type / if-empty / fail.
@@ -950,6 +1023,8 @@ def test_program_reused_across_payloads() -> None:
         [["bb_script", 42, []]],
         [["if-type", 42, "array", []]],
         [["if-empty", 42, []]],
+        [["rm", 42]],
+        [["rm"]],
     ],
 )
 def test_non_string_path(program) -> None:
