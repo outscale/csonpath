@@ -111,6 +111,11 @@ struct rust_obj_iter {
 #define _CSONPATH_ITER_CLEANUP(fn) __attribute__((cleanup(fn)))
 
 /* -- iteration macros -- */
+
+/* The array iterator declares its state before the `for`, so a preceding
+ * unroll pragma would not attach to a loop. */
+#define CSONPATH_UNROLL
+
 #define CSONPATH_FOREACH_ARRAY(obj, child, idx) \
     struct rust_array_iter _cpr_arr_it_; \
     size_t _cpr_arr_idx_; \

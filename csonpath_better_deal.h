@@ -22,6 +22,7 @@ enum {
 	CBD_UNKNOW,
 	CBD_MK_ARRAY,
 	CBD_MK_OBJECT,
+	CBD_RM,
 	CBD_SET,
 	CBD_SCRIPT,
 #define CBD_EXTRA_TOK(name, _) CBD_##name,
@@ -74,7 +75,7 @@ struct cbd_inst {
 			int next_inst;	/* first instruction of the else block */
 			int end_inst;	/* first instruction after the whole if */
 		} if_type;
-		struct csonpath *mk;	/* CBD_MK_ARRAY / CBD_MK_OBJECT destination */
+		struct csonpath *path;	/* CBD_MK_ARRAY / CBD_MK_OBJECT / CBD_RM */
 		struct {
 			CSONPATH_JSON value;	/* owned constant from the rule */
 			struct csonpath *dst;
@@ -182,7 +183,8 @@ static inline void cbd_destroy_inst(struct cbd_inst ist[static 1])
 
 	case CBD_MK_ARRAY:
 	case CBD_MK_OBJECT:
-		csonpath_destroy(ist->mk);
+	case CBD_RM:
+		csonpath_destroy(ist->path);
 		break;
 
 	case CBD_SET:
@@ -467,14 +469,14 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 							    : CBD_MK_OBJECT
 			};
 
-			CBD_COMPILE_PATH(cbd, imk.mk,
+			CBD_COMPILE_PATH(cbd, imk.path,
 					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
-			to_destroy = imk.mk;
-			if (!imk.mk)
+			to_destroy = imk.path;
+			if (!imk.path)
 				goto broken;
 			if (cbd_add_inst(cbd, imk) < 0) {
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
-				goto broken;	/* to_destroy still owns dst */
+				goto broken;	/* to_destroy still owns path */
 			}
 			to_destroy = NULL;
 		} else if (!strcmp(s, "set") || !strcmp(s, "change-val")) {
@@ -496,6 +498,19 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				CSONPATH_REMOVE(iset.set.value);
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;	/* to_destroy still owns dst */
+			}
+			to_destroy = NULL;
+		} else if (!strcmp(s, "rm")) {
+			struct cbd_inst irm = {.t = CBD_RM};
+
+			CBD_COMPILE_PATH(cbd, irm.path,
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+			to_destroy = irm.path;
+			if (!irm.path)
+				goto broken;
+			if (cbd_add_inst(cbd, irm) < 0) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;	/* to_destroy still owns path */
 			}
 			to_destroy = NULL;
 		} else if (!strcmp(s, "cbd_script")) {
@@ -703,6 +718,7 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSO
 		cbd->labels[CBD_UNKNOW] = &&l_unknow;
 		cbd->labels[CBD_MK_ARRAY] = &&l_mk_array;
 		cbd->labels[CBD_MK_OBJECT] = &&l_mk_object;
+		cbd->labels[CBD_RM] = &&l_rm;
 		cbd->labels[CBD_SET] = &&l_set;
 		cbd->labels[CBD_SCRIPT] = &&l_script;
 		cbd->labels[CBD_FAIL] = &&l_fail;
@@ -836,7 +852,7 @@ l_mk_object:
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				return -1;
 			}
-			if (csp_update_or_create(ist->mk, out, empty,
+			if (csp_update_or_create(ist->path, out, empty,
 						 extra_roots) < 0 ||
 			    CSONPATH_EXCEPTION_OCCURRED()) {
 				cbd_fail(cbd, CBD_ERUN,
@@ -847,6 +863,21 @@ l_mk_object:
 			++ist;
 		}
 		/* dispatch outside of `empty` scope (see l_foreach) */
+		goto *ist->tp;
+
+l_rm:
+		if (out != in) {
+			/* CDJ's rm only supports in-place deletion. */
+			cbd_fail(cbd, CBD_ERUN,
+				"rm: separate output is not supported");
+			return -1;
+		}
+		if (csp_remove(ist->path, out, extra_roots) < 0 ||
+		    CSONPATH_EXCEPTION_OCCURRED()) {
+			cbd_fail(cbd, CBD_ERUN, "rm failed");
+			return -1;
+		}
+		++ist;
 		goto *ist->tp;
 
 l_set:
