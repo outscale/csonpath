@@ -111,9 +111,13 @@ cbd-error: tests/cbd/cbd-error.c $(CBD_DEPS)
 cbd-dispatch: tests/cbd/cbd-dispatch.c $(CBD_DEPS)
 	$(CC) $(CBD_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
 
-cbd-tests: cbd-dispatch cbd-cp cbd-error
+cbd-rm: tests/cbd/cbd-rm.c $(CBD_DEPS)
+	$(CC) $(CBD_CFLAGS) $< -o $@ $(JSON_C_LDFLAGS) $(LDFLAGS)
+
+cbd-tests: cbd-dispatch cbd-cp cbd-error cbd-rm
 	./cbd-cp
 	./cbd-error
+	./cbd-rm
 	./cbd-dispatch
 
 csonpath: cli/csonpath_cli.c csonpath_json-c.h csonpath.h csonpath_do.h
@@ -157,7 +161,7 @@ cov:
 tests: tests-py tests-c cbd-tests tests-cli tests-rust
 
 clean:
-	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath cbd-cp cbd-error cbd-dispatch
+	rm -rvf test-json-c-get-a test-json-update test-json-filter test-json-filter-exist test-json-subpath test-json-c-array-root test-json-filter-and-missing-key test-json-get-array-big-index test-json-union test-json-audit-bugs test-json-crash-vectors test-yyjson test-yyjson-mixed test-json-my-fuzz test-multi-backend-prefix test-json-regex-overflow test-json-long-deep-keys test-json-repro-filter-walker csonpath cbd-cp cbd-error cbd-rm cbd-dispatch
 	find . -name '*.gcda' -delete
 	find . -name '*.gcno' -delete
 

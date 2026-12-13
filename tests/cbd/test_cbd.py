@@ -77,6 +77,79 @@ def test_force_cp_multi_source_all_missing_uses_fallback() -> None:
     assert data["out"] == 7
 
 
+# --- rm --------------------------------------------------------------------
+# Native delete: same semantics as the CDJ rule, in-place only.  The Python
+# backend compacts arrays (the json-c one leaves null holes instead), and
+# filters re-loop so consecutive matches are all removed.
+
+
+def test_rm_native_object() -> None:
+    cbd = BetterDeal([["rm", "$.a.b"], ["rm", "$.missing"], ["rm", "$"]])
+
+    def fallback(line, json_in, json_out, extra_roots) -> None:
+        raise AssertionError(f"rm went through the callback: {line}")
+
+    cbd.set_callback(fallback)
+    data = {"a": {"b": 1, "keep": 2}, "top": 3}
+
+    cbd.run(data)
+
+    assert data == {"a": {"keep": 2}, "top": 3}
+
+
+def test_rm_array_compacts() -> None:
+    data = {"items": ["a", "b", "c"]}
+
+    BetterDeal([["rm", "$.items[1]"]]).run(data)
+
+    assert data == {"items": ["a", "c"]}
+
+
+def test_rm_wildcard_empties() -> None:
+    data = {"items": [1, 2, 3]}
+
+    BetterDeal([["rm", "$.items[*]"]]).run(data)
+
+    assert data == {"items": []}
+
+
+def test_rm_filter_reloops() -> None:
+    data = {
+        "users": [
+            {"type": "a", "n": 1},
+            {"type": "a", "n": 2},
+            {"type": "b", "n": 3},
+        ]
+    }
+
+    BetterDeal([["rm", '$.users[?type == "a"]']]).run(data)
+
+    assert data == {"users": [{"type": "b", "n": 3}]}
+
+
+def test_rm_extra_roots() -> None:
+    cbd = BetterDeal(
+        [["foreach-ref", "$.items[*]", [["rm", "$2.drop"]]]]
+    )
+    data = {"items": [{"drop": 1, "keep": 2}, {"drop": 3, "keep": 4}]}
+
+    cbd.run(data)
+
+    assert data == {"items": [{"keep": 2}, {"keep": 4}]}
+
+
+def test_rm_separate_output_raises() -> None:
+    cbd = BetterDeal([["rm", "$.a"]])
+    json_in = {"a": 1}
+    json_out: dict = {}
+
+    with pytest.raises(RuntimeError, match="separate output"):
+        cbd.run(json_in, json_out)
+
+    assert json_in == {"a": 1}
+    assert json_out == {}
+
+
 # --- listify / unlistify ---------------------------------------------------
 # Generated from cbd-extra.json into cbd-extra.h; they are sugar for a
 # cbd_script sub-program built with if-type / if-empty / fail.
@@ -950,6 +1023,8 @@ def test_program_reused_across_payloads() -> None:
         [["cbd_script", 42, []]],
         [["if-type", 42, "array", []]],
         [["if-empty", 42, []]],
+        [["rm", 42]],
+        [["rm"]],
     ],
 )
 def test_non_string_path(program) -> None:
