@@ -6,7 +6,7 @@
 
 ```toml
 [dependencies]
-csonpath = "0.21.0"
+csonpath = "0.22.0"
 serde_json = "1"
 ```
 
