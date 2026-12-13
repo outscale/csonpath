@@ -1,0 +1,38 @@
+{
+    "listify":
+    [
+	[
+	    "if-type",
+	    "$1",
+	    "array",
+	    [],
+	    [
+		["mk-array", "$[$2]"],
+		["force-cp", "$1", "$[$2][0]"]
+	    ]
+	]
+    ],
+    "unlistify":
+    [
+	[
+            "if-type",
+            "$1",
+            "array",
+            [
+		[
+                    "if-empty",
+                    "$1",
+                    [
+			[
+                            "fail",
+                            "unlistify: cannot unlistify empty list at '{$1 path}'"
+			]
+                    ],
+                    [
+			["force-cp", "$1[0]", "$[$2]"]
+                    ]
+		]
+            ]
+	]
+    ]
+}
