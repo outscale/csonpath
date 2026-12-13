@@ -1120,6 +1120,21 @@ static const char *csonpath_skipp_union_jmp(const char *walker)
 
 /* Backend-overridable defaults. Kept outside CSONPATH_CORE_H_ so they are
  * re-evaluated on each inclusion of csonpath.h. */
+
+/* Loop-unroll hint for the hot array loops.  It has to sit right before the
+ * loop, so hot loops carry it by hand instead of hiding it in
+ * CSONPATH_FOREACH_ARRAY; a loop whose body is too large to unroll (the
+ * csonpathBetterDeal rule parser) simply uses the plain iterator.  Backends whose
+ * array iterator is not a bare `for` cannot host a preceding pragma and
+ * define CSONPATH_UNROLL to nothing. */
+#ifndef CSONPATH_UNROLL
+# if defined(__clang__) || defined(__GNUC__)
+#  define CSONPATH_UNROLL _Pragma("GCC unroll 8")
+# else
+#  define CSONPATH_UNROLL
+# endif
+#endif
+
 #ifndef CSONPATH_FOREACH
 # define CSONPATH_FOREACH(obj, el, code)	\
   CSONPATH_FOREACH_EXT(obj, el, code, key_idx)
@@ -1618,6 +1633,7 @@ static int CSONPATH_FUNC(csonpath_sync_root_array)(CSONPATH_JSON parent, CSONPAT
 
     (void) idx;
     CSONPATH_ARRAY_CLEAR(parent);
+    CSONPATH_UNROLL
     CSONPATH_FOREACH_ARRAY(to_update, child, idx) {
 	if (CSONPATH_APPEND_AT(parent, idx, child, 1) < 0)
 	    return -1;

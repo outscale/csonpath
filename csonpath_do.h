@@ -169,6 +169,7 @@ static CSONPATH_DO_RET_TYPE csonpath_do_dotdot(const struct csonpath cjp[const s
 	    }
 	}
     } else if (CSONPATH_IS_ARRAY(tmp)) {
+	CSONPATH_UNROLL
 	CSONPATH_FOREACH_ARRAY(tmp, el, key_idx) {
 	    (void)key_idx;
 	    CSONPATH_DO_FOREACH_PRE_SET;
@@ -255,6 +256,7 @@ static CSONPATH_DO_RET_TYPE csonpath_do_internal(const struct csonpath cjp[const
 		CSONPATH_DO_FILTER_OUT;
 		break;
 	    }
+	    CSONPATH_UNROLL
 	    CSONPATH_FOREACH_ARRAY(tmp, el, foreach_idx)
 	    {
 		intptr_t key_idx = foreach_idx;
@@ -323,6 +325,7 @@ static CSONPATH_DO_RET_TYPE csonpath_do_internal(const struct csonpath cjp[const
 		end = -1;
 
 	    CSONPATH_DO_RANGE_PRE_LOOP;
+	    CSONPATH_UNROLL
 	    CSONPATH_FOREACH_ARRAY(tmp, el, key_idx) {
 		if (key_idx < beg) {
 		    key_idx = beg - 1;
