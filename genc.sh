@@ -18,6 +18,7 @@ def emit($v; $dst; $id):
         "CSONPATH_JSON a\($id) = CSONPATH_NEW_ARRAY(); CSONPATH_ARRAY_APPEND(\($dst), a\($id));\n"
         + ([range(0; ($v | length)) as $i
             | emit($v[$i]; "a\($id)"; "\($id)_\($i)")] | join(""))
+        + "CSONPATH_REMOVE(a\($id));\n"
     elif ($v | type) == "string" and ($v | contains("{$1 path}")) then
         ($v | split("{$1 path}")) as $parts
         | ([range(0; (($parts | length) * 2) - 1)] | map("%s") | join("")) as $fmt
@@ -25,7 +26,7 @@ def emit($v; $dst; $id):
             | (($parts[$i] | @json),
                (if $i < ($parts | length) - 1 then "bb_extra_path" else empty end))]
            | join(", ")) as $args
-        | "{ CSONPATH_CLEANUP_STR const char *bb_extra_path = BB_GET_STR_STRICT(CSONPATH_AT(line, 1)); char bb_msg[512]; snprintf(bb_msg, sizeof bb_msg, \($fmt | @json), \($args)); el = CSONPATH_NEW_STR(bb_msg); CSONPATH_ARRAY_APPEND(\($dst), el); }\n"
+        | "{ CSONPATH_CLEANUP_STR const char *bb_extra_path = BB_GET_STR_STRICT(CSONPATH_AT(line, 1)); char bb_msg[512]; snprintf(bb_msg, sizeof bb_msg, \($fmt | @json), \($args)); el = CSONPATH_NEW_STR(bb_msg); CSONPATH_ARRAY_APPEND(\($dst), el); CSONPATH_REMOVE(el); }\n"
     else
         (
             if ($v | type) == "string" then
@@ -40,7 +41,7 @@ def emit($v; $dst; $id):
                 error("Unsupported JSON type")
             end
         ) as $ctor
-        | "el = \($ctor); CSONPATH_ARRAY_APPEND(\($dst), el);\n"
+        | "el = \($ctor); CSONPATH_ARRAY_APPEND(\($dst), el); CSONPATH_REMOVE(el);\n"
     end;
 
 "BB_EXTRA_TOK(\($name), {",
