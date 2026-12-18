@@ -1,3 +1,60 @@
+/*
+ * BetterBee — EXPERIMENTAL JSON rule engine.
+ * API and rule syntax may change without notice.
+ *
+ * BetterBee applies an ordered list of JSON rules (a JSON array) to a JSON
+ * document.
+ *
+ * Rules:
+ *   Each rule is an array [name, args...]:
+ *
+ *   ["cp", src, dst]        copy the first match (src may be a list of paths)
+ *   ["force-cp", src, dst, fallback?]
+ *                           same, or write fallback (default JSON null) when
+ *                           no source yields a non-null value
+ *   ["set", path, value]    update_or_create value (alias "change-val")
+ *   ["mk-array", path]      create an empty array
+ *   ["mk-object", path]     create an empty object
+ *   ["rm", path]            remove matches (in-place output only)
+ *   ["foreach-ref", path, body, count_path?]
+ *                           run body for each match: $1 = index (offset by
+ *                           count_path array length), $2 = element
+ *   ["bb_script", path, rules]
+ *                           walk path in write mode and run a sub-program per
+ *                           match: $1 = current value (null if missing),
+ *                           $2 = key/index, $3... = extra roots; write via $[$2]
+ *   ["if-type", path, type, then, else?]
+ *                           type: array|object|string|integer|boolean|null
+ *   ["if-empty", path, then, else?]
+ *   ["fail", message]       abort the run with message
+ *
+ * Compile-time shortcuts (expanded into bb_script sub-programs generated
+ * from bb-extra.json into bb-extra.h by gen_all.sh):
+ *
+ *   ["listify", path]       wrap a non-array value in a one-element array;
+ *                           arrays are left unchanged
+ *   ["unlistify", path]     replace an array by its first element; fails on
+ *                           an empty array; non-arrays are left unchanged
+ *
+ * Rules with an unknown name are passed to bb->unknow_callback (ignored when
+ * it is NULL).
+ *
+ * Public API:
+ *   better_bee_new(rules)   allocate and compile (NULL on allocation failure;
+ *                           compile errors are kept in the object)
+ *   bb_compile(&bb, rules)  (re)compile in place, returns 0 on success
+ *   bb_run(&bb, in, out, extra_roots)
+ *                           run rules; out == NULL writes into in
+ *   bb_destroy(&bb)         release resources
+ *   bb_error(&bb)           last error message (never NULL)
+ *   BB_AUTO_DEINIT          cleanup attribute for a stack struct better_bee
+ *   BB_AUTO_FREE            cleanup attribute for a heap struct better_bee *
+ *   bb->unknow_callback     optional callback for unknown rules
+ *
+ * Include after a csonpath backend header:
+ *   #include "csonpath_json-c.h"
+ *   #include "better_bee.h"
+ */
 #include <strings.h>
 
 #include "csonpath_extra_root.h"

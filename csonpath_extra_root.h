@@ -1,3 +1,19 @@
+/*
+ * Extra roots: resolve $N path roots against a per-call JSON array.
+ *
+ * $ and $0 refer to the document root; $1..$256 refer to extra_roots[N-1]
+ * (array index 0..255; larger indexes are rejected at compile time).
+ * The csp_ wrappers below borrow a backend JSON array for the duration of one
+ * call and reset it to CSONPATH_NULL afterwards.
+ *
+ * Include after a csonpath backend header (CSONPATH_FUNC must be defined).
+ * The header also defines two overridable hooks for backends with an
+ * exception mechanism:
+ *   CSONPATH_EXCEPTION_OCCURRED()  non-zero when the call failed even if it
+ *                                  returned a "not found" value
+ *   CSONPATH_CLEAR_EXCEPTION()     clear a stale error before a new sequence
+ *                                  of calls (e.g. Rust thread-local capture)
+ */
 #ifndef CSONPATH_EXTRA_ROOT_H_
 #define CSONPATH_EXTRA_ROOT_H_
 
@@ -22,14 +38,17 @@
 #endif
 
 /*
- * Thin wrappers around the csonpath entry points that resolve $1/$2.
+ * Thin wrappers around the csonpath entry points that accept an extra_roots
+ * array: csp_find_first, csp_find_all, csp_remove, csp_update_or_create,
+ * csp_callback and csp_update_or_create_callback.
  *
  * Each wrapper binds `extra_roots` on the compiled path for the duration of
  * one call, then resets it to CSONPATH_NULL.  The underlying csonpath
  * function is called through CSONPATH_FUNC so prefixed backends keep working.
  *
- * Requirement: the first parameter of every wrapped function is named `p`,
- * and its parameter list already contains the `extra_roots` parameter.
+ * Requirement for CSONPATH_EXTRA_ROOTS_WRAPPER: the first parameter of every
+ * wrapped function must be named `p`, and its parameter list must contain the
+ * `extra_roots` parameter.
  */
 #define CSONPATH_EXTRA_ROOTS_WRAPPER(name, ret_type, params, call)	\
 CSONPATH_STATINLINE ret_type name params				\
