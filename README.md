@@ -55,6 +55,7 @@ Out of the box it ships with C backends for [json-c](https://github.com/json-c/j
 - [Usage](#-usage)
 - [C API Reference](#-c-api-reference)
 - [Python API Reference](#-python-api-reference)
+- [csonpathBetterDeal (Experimental)](#-csonpathbetterdeal-experimental)
 - [CLI](#%EF%B8%8F-cli)
 - [Using Multiple Backends](#-using-multiple-backends)
 - [Custom Backends](#-custom-backends)
@@ -267,6 +268,20 @@ void csonpath_destroy(struct csonpath *p);
 ```
 Free the csonpath object.
 
+### Extra roots (`$1`, `$2`, ...)
+
+Include `csonpath_extra_root.h` after a backend header to resolve numbered roots in paths. `$` and `$0` refer to the document root; `$1`..`$256` refer to `extra_roots[0]`..`extra_roots[255]`, where `extra_roots` is a JSON array passed to the call.
+
+The `csp_` wrappers bind the array on the path for one call: `csp_find_first`, `csp_find_all`, `csp_remove`, `csp_update_or_create`, `csp_callback` and `csp_update_or_create_callback`. They take the same arguments as their `csonpath_` counterparts plus a final `extra_roots` argument.
+
+```c
+#include "csonpath_json-c.h"
+#include "csonpath_extra_root.h"
+
+/* extra_roots = [{"x": "B"}], path "$.b[$1.x]" reads $.b["B"] */
+struct json_object *ret = csp_find_first(p, jobj, extra_roots);
+```
+
 ---
 
 ## 📗 Python API Reference
@@ -279,6 +294,36 @@ Free the csonpath object.
 - **`update_or_create(json, value)`** — Replace matches with `value`, or create the path.
 - **`callback(json, callback, callback_data=None)`** — Call `callback(parent, idx, current, callback_data)` for every match.
 - **`update_or_create_callback(json, callback, callback_data=None)`** — Same as `callback`, but creates missing parent objects along the path.
+
+---
+
+## 🐝 csonpathBetterDeal (Experimental)
+
+> **Experimental:** the API and rule format may change without notice.
+
+`csonpathBetterDeal` (`csonpath_better_deal.h`) is a small JSON rule engine built on csonpath (also exposed as `csonpath.BetterDeal` in Python). It compiles an ordered list of rules and applies them to a document:
+
+```c
+#include "csonpath_json-c.h"
+#include "csonpath_better_deal.h"
+
+/* rules = [["cp", "$.user.name", "$.name"], ["set", "$.active", true]] */
+CBD_AUTO_DEINIT struct cbd cbd = {0};
+if (cbd_compile(&cbd, rules_json) < 0)
+    /* handle cbd_error(&cbd) */;
+cbd_run(&cbd, in_json, out_json, NULL);
+```
+
+Rules are arrays `[name, args...]` such as `cp`, `force-cp`, `set`, `mk-array`, `mk-object`, `rm`, `foreach-ref`, `cbd_script`, `if-type`, `if-empty` and `fail`. Unknown rules can be handled with `cbd->unknow_callback`. See `csonpath_better_deal.h` for the full rule syntax.
+
+A small Python example is available in [`examples/cbd-py`](examples/cbd-py/): it loads rules from `rules.json` and implements two custom rules (`uppercase`, `sum`) via `set_callback()`.
+
+### Compile-time shortcuts
+
+These shortcuts are expanded at compile time into `cbd_script` sub-programs generated from `cbd-extra.json` into `cbd-extra.h` by `gen_all.sh`:
+
+- **`["listify", path]`** — wrap a non-array value in a one-element array; arrays are left unchanged.
+- **`["unlistify", path]`** — replace an array by its first element; fails on an empty array; non-arrays are left unchanged.
 
 ---
 
@@ -429,6 +474,9 @@ make tests
 | `csonpath_json-c.h` | json-c backend |
 | `csonpath_yyjson.h` | yyjson backend |
 | `csonpath_python.c` | Python C extension backend |
+| `csonpath_extra_root.h` | `$N` extra roots wrappers (`csp_*` API) |
+| `csonpath_better_deal.h` | csonpathBetterDeal JSON rule engine (experimental) |
+| `cbd-extra.json`, `cbd-extra.h` | csonpathBetterDeal generated rules and their generated header |
 | `rust/` | Rust crate and its C backend adapter |
 | `csonpath_my_fuzzing.h` | Fuzzer helpers (C) |
 | `tests/` | C and Python test suites |
