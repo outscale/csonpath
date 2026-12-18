@@ -1120,6 +1120,21 @@ static const char *csonpath_skipp_union_jmp(const char *walker)
 
 /* Backend-overridable defaults. Kept outside CSONPATH_CORE_H_ so they are
  * re-evaluated on each inclusion of csonpath.h. */
+
+/* Loop-unroll hint for the hot array loops.  It has to sit right before the
+ * loop, so hot loops carry it by hand instead of hiding it in
+ * CSONPATH_FOREACH_ARRAY; a loop whose body is too large to unroll (the
+ * BetterBee rule parser) simply uses the plain iterator.  Backends whose
+ * array iterator is not a bare `for` cannot host a preceding pragma and
+ * define CSONPATH_UNROLL to nothing. */
+#ifndef CSONPATH_UNROLL
+# if defined(__clang__) || defined(__GNUC__)
+#  define CSONPATH_UNROLL _Pragma("GCC unroll 8")
+# else
+#  define CSONPATH_UNROLL
+# endif
+#endif
+
 #ifndef CSONPATH_FOREACH
 # define CSONPATH_FOREACH(obj, el, code)	\
   CSONPATH_FOREACH_EXT(obj, el, code, key_idx)
@@ -1140,6 +1155,16 @@ static const char *csonpath_skipp_union_jmp(const char *walker)
 #ifndef CSONPATH_EXCEPTION
 #define CSONPATH_EXCEPTION(args...) CSONPATH_GETTER_ERR(args)
 #endif
+
+/* Scope cleanup for an owned CSONPATH_JSON.  CSONPATH_FUNC keeps a prefixed
+ * and an unprefixed backend from clashing when both are included in one TU. */
+CSONPATH_STATINLINE void CSONPATH_FUNC(csonpath_auto_free)(CSONPATH_JSON *p)
+{
+	CSONPATH_REMOVE(*p);
+}
+
+#undef CSONPATH_AUTO
+#define CSONPATH_AUTO __attribute__((cleanup(CSONPATH_FUNC(csonpath_auto_free))))
 
 /* After CSONPATH_APPEND_AT() created a fresh node inside the walk context,
  * re-establish ctx on the node that is actually reachable from the tree.
@@ -1178,7 +1203,12 @@ CSONPATH_STATINLINE void CSONPATH_FUNC(csonpath_destroy)(struct csonpath *cjp)
     free(cjp);
 }
 
-CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char path[static 1], int flag) {
+CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *path, int flag) {
+    if (!path) {
+	fprintf(stderr, "compile error: path argument is NULL\n");
+	return NULL;
+    }
+
     /*
      * max inst is use so we know, we will never overflow.
      */
@@ -1209,7 +1239,7 @@ CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char p
     return ret;
 }
 
-CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new)(const char path[static 1]) {
+CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new)(const char *path) {
     return CSONPATH_FUNC(csonpath_new_ex)(path, 0);
 }
 
@@ -1441,12 +1471,21 @@ need_reloop_in = 0;
 
 #define CSONPATH_DO_FIND_ALL_OUT return nb_res;
 
-#define CSONPATH_DO_FILTER_FIND nb_res += tret;
+/*
+ * Removing through a filter mutates the array being iterated.  On the
+ * backends that compact on removal the next element shifts into the
+ * removed index, so resuming at index + 1 skipped it; on the Python
+ * backend the loop then iterated a freed object and crashed.  Restart
+ * the filter loop, as the wildcard and range paths already do.
+ */
+#define CSONPATH_DO_FILTER_FIND do {					\
+	if (tret < 0) return tret;					\
+	CSONPATH_GOTO_ON_RELOOP(filter_again);				\
+    } while (0)
 
 #define CSONPATH_DO_FIND_ALL ({					\
 	    if (tret < 0) return -1;				\
-	    nb_res += tret;					\
-	    if (need_reloop_in){ goto again; };			\
+	    CSONPATH_GOTO_ON_RELOOP(again);			\
 	})
 
 #define CSONPATH_DO_RANGE ({						\
@@ -1469,8 +1508,7 @@ need_reloop_in = 0;
     int need_reloop_in;				\
 range_again:
 
-#define CSONPATH_DO_FILTER_PRE_LOOP		\
-	int need_reloop_in;
+#define CSONPATH_DO_FILTER_PRE_LOOP CSONPATH_PREPARE_RELOOP(filter_again)
 
 #define CSONPATH_DO_FIND_ALL_PRE_LOOP		\
 	int need_reloop_in;			\
@@ -1595,6 +1633,7 @@ static int CSONPATH_FUNC(csonpath_sync_root_array)(CSONPATH_JSON parent, CSONPAT
 
     (void) idx;
     CSONPATH_ARRAY_CLEAR(parent);
+    CSONPATH_UNROLL
     CSONPATH_FOREACH_ARRAY(to_update, child, idx) {
 	if (CSONPATH_APPEND_AT(parent, idx, child, 1) < 0)
 	    return -1;

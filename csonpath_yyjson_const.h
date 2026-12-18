@@ -27,6 +27,10 @@
 
 #include "csonpath_undef.h"
 
+/* The array iterator declares its loop counters before the `for`, so a
+ * preceding unroll pragma would not attach to a loop. */
+#define CSONPATH_UNROLL
+
 #define CSONPATH_JSON yyjson_val *
 
 #define CSONPATH_NULL NULL

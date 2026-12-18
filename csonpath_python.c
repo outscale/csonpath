@@ -4,6 +4,10 @@
 
 #define CSONPATH_MAX_ARRAY_PAD (1 << 16)
 
+/* PyUnicode_AsUTF8() raises on non-strings; BetterBee needs the
+ * "NULL when not a string" contract, so it guards GET_STR on this backend. */
+#define CSONPATH_NONSTRICT_STR
+
 #define CSONPATH_JSON PyObject *
 
 #define CSONPATH_NULL Py_None
@@ -14,7 +18,9 @@
 
 #define CSONPATH_REMOVE(o) Py_XDECREF(o)
 
-#define CSONPATH_INREF(o) Py_INCREF(o)
+/* Return the object so callers can store the owned handle directly
+ * (BetterBee does this); Py_INCREF itself yields void. */
+#define CSONPATH_INREF(o) (Py_INCREF(o), (o))
 
 #define CSONPATH_NEW_OBJECT() PyDict_New()
 
@@ -23,6 +29,8 @@
 #define CSONPATH_NEW_STR(s) PyUnicode_FromString(s)
 
 #define CSONPATH_NEW_INT(n) PyLong_FromLong(n)
+
+#define CSONPATH_NEW_NULL() (Py_INCREF(Py_None), Py_None)
 
 #define CSONPATH_NEW_BOOL(b) PyBool_FromLong((b) ? 1 : 0)
 
@@ -71,6 +79,9 @@
 #define CSONPATH_EXCEPTION(ARGS...)		\
     PyErr_Format(PyExc_ValueError, ARGS);	\
     return -1;
+
+/* BetterBee: surface Python exceptions set by csonpath calls. */
+#define CSONPATH_EXCEPTION_OCCURRED() PyErr_Occurred()
 
 #define CSONPATH_CALLBACK PyObject *
 
@@ -172,13 +183,6 @@ static int python_set_or_insert_item(PyObject *array, Py_ssize_t at, PyObject *e
 	) (array, at, el, do_incref)
 
 
-#ifdef __TINYC__
-#define CSONPATH_PRAGMA(...)
-#else
-#define CSONPATH_PRAGMA(...) _Pragma(__VA_ARGS__)
-#endif
-
-
 #if PY_MAJOR_VERSION > 3 || (PY_MAJOR_VERSION == 3 && PY_MINOR_VERSION >= 13)
 /* PyList_Clear was introduced in Python 3.13 */
 #define CSONPATH_ARRAY_CLEAR(o) PyList_Clear(o)
@@ -197,7 +201,6 @@ static int python_set_or_insert_item(PyObject *array, Py_ssize_t at, PyObject *e
 #define CSONPATH_ARRAY_LENGTH(o) ((size_t)PyList_Size(o))
 
 #define CSONPATH_FOREACH_ARRAY(obj, child, idx)				\
-    CSONPATH_PRAGMA("GCC unroll 8")					\
     for (intptr_t array_len = PyList_Size(obj), idx = 0;		\
 	 ({int r = idx < array_len; if (r) child = PyList_GetItem(obj, idx); r;}); ++idx)
 
@@ -227,7 +230,7 @@ static int python_set_or_insert_item(PyObject *array, Py_ssize_t at, PyObject *e
 	}								\
   } else if (PyList_Check(obj)) {					\
     int array_len_ = PyList_Size(obj);					\
-    CSONPATH_PRAGMA("GCC unroll 8")					\
+    CSONPATH_UNROLL							\
     for (intptr_t key_idx = 0; key_idx < array_len_; ++key_idx) {	\
       el = PyList_GetItem(obj, key_idx);				\
       if (!el) {							\
@@ -260,6 +263,7 @@ static PyObject *csonpath_python_at(PyObject *obj, int at) {
 
 #include "csonpath.h"
 #include "csonpath_my_fuzzing.h"
+#include "better_bee.h"
 
 typedef struct {
     PyObject_HEAD
@@ -270,6 +274,11 @@ typedef struct {
     PyObject_HEAD
     struct csonpath_fuzzer *fuzzer;
 } PyCsonPathFuzzerObject;
+
+typedef struct {
+    PyObject_HEAD
+    struct better_bee bb;
+} PyBetterBeeObject;
 
 static int csonpath_python_set_extra_roots(struct csonpath *cp, PyObject *extra_objs)
 {
@@ -313,8 +322,8 @@ static PyObject *PyCsonPath_new(PyTypeObject *subtype, PyObject* args,
 
 	if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|pp", kwlist,
 					 &s, &return_empty_array, &jq_like)) {
-		goto error;
-					 }
+	    goto error;
+	}
 
 	int flags = CSONPATH_NO_DETROY;
 	if (return_empty_array)
@@ -336,7 +345,7 @@ static PyObject *PyCsonPath_new(PyTypeObject *subtype, PyObject* args,
 	return (PyObject *)self;
 
 	error:
-		Py_DECREF(self);
+	Py_DECREF(self);
 	return py_ret;
 }
 
@@ -567,6 +576,100 @@ static PyObject *PyCsonPath_set_path(PyCsonPathObject *self, PyObject* args) {
     return Py_True;
 }
 
+static void PyBetterBee_dealloc(PyBetterBeeObject *self)
+{
+    Py_XDECREF(self->bb.udata);
+    bb_destroy(&self->bb);
+    Py_TYPE(self)->tp_free((PyObject *)self);
+}
+
+static void pybb_raise(struct better_bee bb[static 1])
+{
+    if (PyErr_Occurred())
+	return;
+    switch (bb->err) {
+    case BB_ENOMEM:
+	PyErr_NoMemory();
+	break;
+    case BB_ERULES:
+    case BB_EPATH:
+    case BB_EFAIL:
+	PyErr_Format(PyExc_ValueError, "%s", bb_error(bb));
+	break;
+    default:
+	PyErr_Format(PyExc_RuntimeError, "%s", bb_error(bb));
+	break;
+    }
+}
+
+static PyObject *PyBetterBee_new(PyTypeObject *subtype, PyObject* args,
+				 PyObject* kwargs)
+{
+    PyBetterBeeObject *self = (PyBetterBeeObject *)subtype->tp_alloc(subtype, 0);
+    PyObject *l;
+    if (!self) {
+	BAD_ARG();
+    }
+
+    if (!PyArg_ParseTuple(args,  "O!", &PyList_Type, &l)) {
+	Py_DECREF(self);
+	BAD_ARG();
+    }
+    if (bb_compile(&self->bb, l) < 0) {
+	pybb_raise(&self->bb);
+	Py_DECREF(self);
+	return NULL;
+    }
+    return (PyObject *)self;
+}
+
+static int pybb_trampoline(struct better_bee bb[static 1],
+			   CSONPATH_JSON line,
+			   CSONPATH_JSON in, CSONPATH_JSON out,
+			   CSONPATH_JSON extra_roots)
+{
+    PyObject *r = PyObject_CallFunctionObjArgs(bb->udata, line, in, out, extra_roots, NULL);
+    if (!r)
+	return -1;               /* exception laissée posée */
+    Py_DECREF(r);
+    return 0;
+}
+
+static PyObject *pybb_set_callback(PyBetterBeeObject *self, PyObject *cb)
+{
+    PyObject *old;
+
+    if (!PyCallable_Check(cb)) {
+	PyErr_SetString(PyExc_TypeError, "set_callback() expects a callable");
+	return NULL;
+    }
+    Py_XINCREF(cb);
+    old = self->bb.udata;
+    self->bb.udata = cb;
+    self->bb.unknow_callback = pybb_trampoline;
+    Py_XDECREF(old);
+    Py_RETURN_NONE;
+}
+
+static PyObject *pybb_run(PyBetterBeeObject *self, PyObject* args, PyObject* kwargs)
+{
+    /* wraps bb_run(bb, in, out, extra_roots) */
+    PyObject *in, *out = Py_None;
+    PyObject *extra_objs = Py_None;
+    static char *kwlist[] = {"in", "out", "extra_objs", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|O$O", kwlist,
+				     &in, &out, &extra_objs))
+        BAD_ARG();
+    if (bb_run(&self->bb, in, out, extra_objs) < 0) {
+	pybb_raise(&self->bb);
+	return NULL;
+    }
+    if (PyErr_Occurred())
+	return NULL;
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef csonpath_fuzzer_py_method[] = {
     {"step", (PyCFunction)PyCsonPathFuzzer_step, METH_VARARGS, "apply one fuzz step"},
     {NULL, NULL, 0, NULL}
@@ -582,11 +685,55 @@ static PyTypeObject PyCsonPathFuzzerType = {
     .tp_new = PyCsonPathFuzzer_new
 };
 
+static PyMethodDef beter_bee_py_method[] = {
+  {"run", (PyCFunction)pybb_run, METH_VARARGS | METH_KEYWORDS, "run bb, run"},
+  {"set_callback", (PyCFunction)pybb_set_callback, METH_O,
+   "set an unknow instruction callback"},
+  {}
+};
+
+static PyTypeObject PyBetterBeeType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "csonpath.BetterBee",
+    .tp_basicsize = sizeof(PyBetterBeeObject),
+    .tp_dealloc = (destructor)PyBetterBee_dealloc,
+    .tp_flags = Py_TPFLAGS_DEFAULT,
+    .tp_methods = beter_bee_py_method,
+    .tp_new = PyBetterBee_new
+};
+
+static PyObject *update_or_create_bb(PyCsonPathObject *self, PyObject* args, PyObject* kwargs)
+{
+    PyObject *json, *bb;
+    PyObject *extra_objs = Py_None;
+    static char *kwlist[] = {"json", "bb", "extra_objs", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OO|$O", kwlist,
+				     &json, &bb, &extra_objs))
+	BAD_ARG();
+    if (!PyObject_TypeCheck(bb, &PyBetterBeeType)) {
+	PyErr_SetString(PyExc_TypeError, "bb must be a BetterBee");
+	return NULL;
+    }
+    if (csonpath_python_set_extra_roots(self->cp, extra_objs) < 0)
+	return NULL;
+    int ret = csonpath_bb(self->cp, json, &((PyBetterBeeObject *)bb)->bb);
+    csonpath_python_clear_extra_roots(self->cp);
+    if (ret < 0) {
+	pybb_raise(&((PyBetterBeeObject *)bb)->bb);
+	return NULL;
+    }
+    if (PyErr_Occurred())
+	return NULL;
+    return PyLong_FromLong(ret);
+}
+
 static PyMethodDef csonpath_py_method[] = {
     {"set_path", (PyCFunction)PyCsonPath_set_path, METH_VARARGS, "set_path"},
     {"callback", (PyCFunction)callback, METH_VARARGS | METH_KEYWORDS, "callback"},
     {"print_instructions", (PyCFunction)print_instructions, METH_NOARGS, "print_instructions"},
     {"update_or_create_callback", (PyCFunction)update_or_create_callback, METH_VARARGS | METH_KEYWORDS, "update_or_create_callback"},
+    {"update_or_create_bb", (PyCFunction)update_or_create_bb, METH_VARARGS | METH_KEYWORDS, "update or create through a BetterBee sub-program"},
     {"find_first", (PyCFunction)find_first, METH_VARARGS | METH_KEYWORDS, "find first elems"},
     {"find_all", (PyCFunction)find_all, METH_VARARGS | METH_KEYWORDS, "find all elems, if one found, pout it in an array"},
     {"remove", (PyCFunction)do_remove, METH_VARARGS | METH_KEYWORDS, "remove all elems found"},
@@ -618,12 +765,15 @@ PyMODINIT_FUNC PyInit_csonpath(void) {
     return NULL;
   if (PyType_Ready(&PyCsonPathFuzzerType) < 0)
     return NULL;
+  if (PyType_Ready(&PyBetterBeeType) < 0)
+    return NULL;
 
   m = PyModule_Create(&csonpath_py_mod);
   if (!m) return NULL;
 
   PyModule_AddObject(m, "CsonPath", (PyObject *)&PyCsonPathType);
   PyModule_AddObject(m, "Fuzzer", (PyObject *)&PyCsonPathFuzzerType);
+  PyModule_AddObject(m, "BetterBee", (PyObject *)&PyBetterBeeType);
 
   PyModule_AddIntConstant(m, "MODIFY_STR", CSONPATH_FUZZER_MODIFY_STR);
   PyModule_AddIntConstant(m, "MODIFY_CNT_TYPE", CSONPATH_FUZZER_MODIFY_CNT_TYPE);

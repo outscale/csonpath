@@ -1,6 +1,10 @@
 #ifndef CSONPATH_JSON_C_H_
 #define CSONPATH_JSON_C_H_
 
+/* json_object_get_string() stringifies non-strings; BetterBee needs the
+ * "NULL when not a string" contract, so it guards GET_STR on this backend. */
+#define CSONPATH_NONSTRICT_STR
+
 #include <errno.h>
 #include <assert.h>
 #include <string.h>
@@ -82,16 +86,9 @@ typedef void (*json_c_callback)(json_object *, struct csonpath_child_info *, jso
     })
 
 
-#ifdef __TINYC__
-#define CSONPATH_PRAGMA(...)
-#else
-#define CSONPATH_PRAGMA(...) _Pragma(__VA_ARGS__)
-#endif
-
 #define CSONPATH_ARRAY_LENGTH(o) ((size_t)json_object_array_length(o))
 
 #define CSONPATH_FOREACH_ARRAY(obj, child, idx)				\
-    CSONPATH_PRAGMA("GCC unroll 8")					\
     for (intptr_t array_len = json_object_array_length(obj), idx = 0;	\
 	 ({int r = idx < array_len; child = json_object_array_get_idx(obj, idx); r;}); ++idx)
 
@@ -119,7 +116,7 @@ typedef void (*json_c_callback)(json_object *, struct csonpath_child_info *, jso
     json_object_object_foreach(obj, key_idx_, el) { (void) key_idx_; code } \
   } else if (json_object_is_type(obj, json_type_array)) {		\
     int array_len_ = json_object_array_length(obj);			\
-    CSONPATH_PRAGMA("GCC unroll 8")					\
+    CSONPATH_UNROLL							\
     for (intptr_t key_idx_ = 0; key_idx_ < array_len_; ++key_idx_) {	\
       el = json_object_array_get_idx(obj, key_idx_);			\
       code								\
@@ -140,6 +137,8 @@ typedef void (*json_c_callback)(json_object *, struct csonpath_child_info *, jso
 #define CSONPATH_NEW_STR(s) json_object_new_string(s)
 
 #define CSONPATH_NEW_INT(n) json_object_new_int(n)
+
+#define CSONPATH_NEW_NULL() json_object_new_null()
 
 #define CSONPATH_NEW_BOOL(b) json_object_new_boolean(b)
 
