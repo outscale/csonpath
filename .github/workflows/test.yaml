@@ -41,6 +41,20 @@ jobs:
     - name: build and test python
       run: |
         make tests-py
+    - name: test cbd-py example
+      run: |
+        out=$(./examples/cbd-py/main.py <<'EOF'
+        {"user":{"name":"alice"},"orders":[{"amount":10},{"amount":5}]}
+        EOF
+        )
+        echo "$out"
+        expected='{
+          "name": "alice",
+          "active": true,
+          "display_name": "ALICE",
+          "total": 15
+        }'
+        diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$out")
     - name: Cargo publish dry-run
       working-directory: rust
       run: cargo publish --dry-run

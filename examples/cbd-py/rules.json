@@ -1,0 +1,6 @@
+[
+  ["cp", "$.user.name", "$.name"],
+  ["set", "$.active", true],
+  ["uppercase", "$.user.name", "$.display_name"],
+  ["sum", "$.orders[*].amount", "$.total"]
+]
