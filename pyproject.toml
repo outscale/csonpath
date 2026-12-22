@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "csonpath"
 version = "0.21.0"
 readme = "README.md"
+license = "BSD-3-Clause"
 
 [tool.setuptools]
 packages = []  # no Python packages, just an extension
