@@ -80,6 +80,27 @@ int main(void)
 	assert(r->i == 2);
 	free_find_all(r);
 
+	/* extra root aliases: [[name, idx]], idx is the N of $N */
+	{
+		const char *aliases_str = "[[\"first\", 1]]";
+		const char *extra_str = "[{\"B\": \"y\"}]";
+		yyjson_doc *aliases_doc = yyjson_read(aliases_str,
+						      strlen(aliases_str), 0);
+		yyjson_doc *extra_doc = yyjson_read(extra_str,
+						    strlen(extra_str), 0);
+		yyjson_val *aliases = yyjson_doc_get_root(aliases_doc);
+		yyjson_val *extra_roots = yyjson_doc_get_root(extra_doc);
+
+		p = csonpath_new_ex("$first.B", 0, aliases);
+		p->extra_roots = extra_roots;
+		v = csonpath_find_first(p, root);
+		assert(v && !strcmp(yyjson_get_str(v), "y"));
+		p->extra_roots = NULL;
+
+		yyjson_doc_free(aliases_doc);
+		yyjson_doc_free(extra_doc);
+	}
+
 	csonpath_destroy(p);
 	yyjson_doc_free(doc);
 	return 0;

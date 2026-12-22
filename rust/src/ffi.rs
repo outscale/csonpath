@@ -5,6 +5,7 @@ pub struct Csonpath {
     pub compile_error: *const c_char,
     pub flags: c_int,
     pub extra_roots: *mut c_void,
+    pub root_aliases: *mut c_void,
     pub backend_ctx: *mut c_void,
     pub regex_cnt: c_int,
     pub regexs: *mut c_void,
@@ -27,7 +28,7 @@ pub struct CsonpathChildInfo {
 
 extern "C" {
     pub fn csonpath_new(path: *const c_char) -> *mut Csonpath;
-    pub fn csonpath_new_ex(path: *const c_char, flags: c_int) -> *mut Csonpath;
+    pub fn csonpath_new_ex(path: *const c_char, flags: c_int, root_aliases: *mut c_void) -> *mut Csonpath;
     pub fn csonpath_set_path(cp: *mut Csonpath, path: *const c_char) -> *mut Csonpath;
     pub fn csonpath_destroy(cp: *mut Csonpath);
     pub fn csonpath_find_first(cp: *mut Csonpath, origin: *mut c_void) -> *mut c_void;

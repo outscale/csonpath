@@ -338,7 +338,7 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
 
 /*
  * csonpath_new() swallows the real compile error to stderr and returns
- * NULL.  Compile with csonpath_new_ex(path, CSONPATH_NO_DETROY) instead so
+ * NULL.  Compile with csonpath_new_ex(path, CSONPATH_NO_DETROY, CSONPATH_NULL) instead so
  * compile_error can be copied into the csonpath_better_deal.  On failure `dst` is
  * left NULL and the caller decides how to unwind.
  */
@@ -352,7 +352,7 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
 			break;						\
 		}							\
 		(dst) = CSONPATH_FUNC(csonpath_new_ex)(			\
-			cbd_path_, CSONPATH_NO_DETROY);			\
+			cbd_path_, CSONPATH_NO_DETROY, CSONPATH_NULL);	\
 		if (!(dst)) {						\
 			cbd_fail(cbd, CBD_ENOMEM, NULL);			\
 			break;						\

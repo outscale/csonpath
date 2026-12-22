@@ -139,7 +139,9 @@ impl CsonPath {
 
     pub fn new_lenient_with_flags(path: &str, flags: i32) -> Self {
         let c_path = CString::new(path).unwrap_or_else(|_| CString::new("").unwrap());
-        let raw = unsafe { csonpath_new_ex(c_path.as_ptr(), flags | CSONPATH_NO_DESTROY) };
+        let raw = unsafe {
+            csonpath_new_ex(c_path.as_ptr(), flags | CSONPATH_NO_DESTROY, std::ptr::null_mut())
+        };
         CsonPath { raw, extra_roots: None }
     }
 

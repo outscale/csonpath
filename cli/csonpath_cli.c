@@ -480,7 +480,7 @@ main(int argc, char **argv)
     opts.out_file = in_place ? file : NULL;
 
     int flags = HAS_FLAG(&opts, FLAG_JQ_LIKE) ? CSONPATH_AUTO_ROOT : 0;
-    AUTOFREE_CSONPATH struct csonpath *p = csonpath_new_ex(opts.path, flags);
+    AUTOFREE_CSONPATH struct csonpath *p = csonpath_new_ex(opts.path, flags, CSONPATH_NULL);
     EXIT_IF(!p, EINVAL, "invalid path\n");
 
     int rc = opts.action(&opts, p);

@@ -717,7 +717,7 @@ static void test_set_path_invalid_then_valid(void)
 
 static void test_find_first_on_broken_path(void)
 {
-    struct csonpath *p = csonpath_new_ex("$$", CSONPATH_NO_DETROY);
+    struct csonpath *p = csonpath_new_ex("$$", CSONPATH_NO_DETROY, CSONPATH_NULL);
     assert(p);
     assert(p->compile_error);
     struct json_object *jobj = json_tokener_parse("{}");

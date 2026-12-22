@@ -282,6 +282,18 @@ The `csp_` wrappers bind the array on the path for one call: `csp_find_first`, `
 struct json_object *ret = csp_find_first(p, jobj, extra_roots);
 ```
 
+### Extra root aliases (`$name`)
+
+A named alias can replace a numbered root in paths. The alias table is a JSON array of `["name", idx]` pairs, where `idx` is the `$N` index. For example `[["first", 1], ["second", 2]]` maps `$first` to `$1` (`extra_roots[0]`) and `$second` to `$2` (`extra_roots[1]`).
+
+Aliases are resolved at compile time, so the compiled path is exactly the same as if `$N` had been written. Pass the table to `csonpath_new_ex(path, flags, aliases)`.
+
+```c
+/* aliases = [["first", 1]] */
+struct csonpath *p = csonpath_new_ex("$.b[$first.x]", 0, aliases);
+struct json_object *ret = csp_find_first(p, jobj, extra_roots);
+```
+
 ---
 
 ## 📗 Python API Reference

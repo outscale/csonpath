@@ -329,7 +329,7 @@ static PyObject *PyCsonPath_new(PyTypeObject *subtype, PyObject* args,
 	if (return_empty_array)
 		flags |= CSONPATH_RETURN_EMPTY_ARRAY;
 
-	ret = csonpath_new_ex(s, flags);
+	ret = csonpath_new_ex(s, flags, CSONPATH_NULL);
 	if (!ret) {
 		PyErr_NoMemory();
 		goto error;
@@ -560,7 +560,7 @@ static PyObject *PyCsonPath_set_path(PyCsonPathObject *self, PyObject* args) {
       return NULL;
     if (!new_path) return Py_False;
 
-    struct csonpath *new_cjp = csonpath_new_ex(new_path, CSONPATH_NO_DETROY);
+    struct csonpath *new_cjp = csonpath_new_ex(new_path, CSONPATH_NO_DETROY, CSONPATH_NULL);
     if (!new_cjp) {
         PyErr_NoMemory();
         return NULL;

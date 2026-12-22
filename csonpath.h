@@ -178,6 +178,7 @@ struct csonpath {
     char *compile_error;
     int flags;
     EXTRA_ROOTS_T extra_roots;
+    CSONPATH_JSON root_aliases;
     void *backend_ctx;
 
 #if !defined(CSONPATH_NO_REGEX)
@@ -493,29 +494,56 @@ static int csonpath_compile_do(struct csonpath *cjp, const char orig[static 1],
 			       const char **end_sentinel)
 {
 	const char *next;
+	const char *num_start;
 	char to_check;
 	int inst;
 	int in_union = 0;
+	int path_idx;
 
 root_again:
 	if (!(flag & CSONPATH_AUTO_ROOT)) {
 	    CSONPATH_SKIP('$', walker);
 	}
+	num_start = walker;
 	if (isdigit((unsigned char)*walker)) {
-	    const char *num_start = walker;
 	    char *end;
-	    int n = strtol(num_start, &end, 10);
+	    path_idx = strtol(num_start, &end, 10);
 	    walker = end;
 
+	  push_root:
 	    csonpath_push_char(cjp,
-			       n == 0 ? CSONPATH_INST_ROOT : CSONPATH_SWITCH_ROOT,
+			       path_idx == 0 ? CSONPATH_INST_ROOT : CSONPATH_SWITCH_ROOT,
 			       inst_idx);
-	    if (n != 0) {
-		if (n - 1 > 255)
+	    if (path_idx != 0) {
+	      if ((unsigned int)(path_idx - 1) > 255)
 		    CSONPATH_COMPILE_ERR(tmp, num_start - orig,
 					 "extra root index too big");
-		csonpath_push_char(cjp, (char)(n - 1), inst_idx);
+		csonpath_push_char(cjp, (char)(path_idx - 1), inst_idx);
 	    }
+	} else if ((isalpha((unsigned char)*walker) || *walker == '_') &&
+		   cjp->root_aliases && CSONPATH_IS_ARRAY(cjp->root_aliases)) {
+	    const char *name = walker;
+	    CSONPATH_JSON pair;
+	    intptr_t i;
+
+	    
+	    while (csonpath_is_dot_operand(*walker))
+		    ++walker;
+	    (void)i;
+	    CSONPATH_FOREACH_ARRAY(cjp->root_aliases, pair, i) {
+		CSONPATH_JSON alias = CSONPATH_AT(pair, 0);
+		CSONPATH_CLEANUP_STR const char *s = CSONPATH_IS_STR(alias) ?
+		    CSONPATH_GET_STR(alias) : NULL;
+
+		if (s && !strncmp(s, name, (size_t)(walker - name)) &&
+		    !s[walker - name]) {
+		    path_idx = (long)CSONPATH_GET_NUM(CSONPATH_AT(pair, 1));
+		    goto push_root;
+		}
+	    }
+	    CSONPATH_COMPILE_ERR(tmp, name - orig,
+				 "unknown root alias '%.*s'",
+				 (int)(walker - name), name);
 	} else {
 	    csonpath_push_char(cjp, CSONPATH_INST_ROOT, inst_idx);
 	}
@@ -1203,7 +1231,7 @@ CSONPATH_STATINLINE void CSONPATH_FUNC(csonpath_destroy)(struct csonpath *cjp)
     free(cjp);
 }
 
-CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *path, int flag) {
+CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *path, int flag, CSONPATH_JSON root_aliases) {
     if (!path) {
 	fprintf(stderr, "compile error: path argument is NULL\n");
 	return NULL;
@@ -1226,6 +1254,7 @@ CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *
     }
     memset(ret, 0, sizeof *ret);
     ret->flags = flag;
+    ret->root_aliases = root_aliases;
 
     if (csonpath_compile_(ret, path, flag) < 0) {
 	if ((flag & CSONPATH_NO_DETROY))
@@ -1240,7 +1269,7 @@ CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new_ex)(const char *
 }
 
 CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_new)(const char *path) {
-    return CSONPATH_FUNC(csonpath_new_ex)(path, 0);
+    return CSONPATH_FUNC(csonpath_new_ex)(path, 0, CSONPATH_NULL);
 }
 
 CSONPATH_STATINLINE struct csonpath *CSONPATH_FUNC(csonpath_set_path)(struct csonpath cjp[static 1],

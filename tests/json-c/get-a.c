@@ -25,7 +25,7 @@ int main(void)
   assert(!strcmp(json_object_get_string(ret), "la y'a l'A"));
 
   csonpath_destroy(p);
-  TRY(p = csonpath_new_ex(".a", CSONPATH_AUTO_ROOT));
+  TRY(p = csonpath_new_ex(".a", CSONPATH_AUTO_ROOT, CSONPATH_NULL));
   ret = csonpath_find_first(p, jobj);
   assert(ret);
   assert(!strcmp(json_object_get_string(ret), "la y'a l'A"));
@@ -183,6 +183,42 @@ int main(void)
 
     p->extra_roots = NULL;
     json_object_put(extra_roots);
+  }
+
+  /* extra root aliases: [[name, idx]], idx is the N of $N */
+  {
+    struct json_object *extra = json_tokener_parse("{\"x\": \"B\"}");
+    csonpath_destroy(p);
+    struct json_object *extra2 = json_tokener_parse("{\"x\": \"B\"}");
+    struct json_object *extra_roots = json_object_new_array();
+    struct json_object *aliases = json_tokener_parse(
+      "[[\"first\", 1], [\"second\", 2]]");
+    json_object_array_add(extra_roots, extra);
+    json_object_array_add(extra_roots, extra2);
+
+    TRY(p = csonpath_new_ex("$.b[$first.x]", 0, aliases));
+    p->extra_roots = extra_roots;
+    ret = csonpath_find_first(p, jobj);
+    assert(ret);
+    assert(!strcmp(json_object_get_string(ret), "la y'a l'B"));
+    p->extra_roots = NULL;
+    csonpath_destroy(p);
+
+    TRY(p = csonpath_new_ex("$.b[$second.x]", 0, aliases));
+    p->extra_roots = extra_roots;
+    ret = csonpath_find_first(p, jobj);
+    assert(ret);
+    assert(!strcmp(json_object_get_string(ret), "la y'a l'B"));
+    p->extra_roots = NULL;
+    csonpath_destroy(p);
+
+    TRY(p = csonpath_new_ex("$inconnu", CSONPATH_NO_DETROY, aliases));
+    assert(p->compile_error);
+    csonpath_destroy(p);
+
+    json_object_put(aliases);
+    json_object_put(extra_roots);
+    TRY(p = csonpath_new("$.a"));
   }
 
   json_object_put(jobj);
