@@ -239,6 +239,37 @@ static void test_fail_token(void)
 	json_object_put(in);
 }
 
+static void test_cbd_script_aliases(void)
+{
+	CBD_AUTO_DEINIT struct cbd cbd = {0};
+	json_object *rules = parse(
+		"[[\"cbd_script\", \"$.items[*]\","
+		"   [[\"mk-object\", \"$[$key]\"],"
+		"    [\"cp\", \"$value\", \"$[$key].v\"],"
+		"    [\"cp\", \"$3\", \"$[$key].ctx\"]]]]");
+	json_object *in = parse("{\"items\":[1,2]}");
+	json_object *roots = json_object_new_array();
+	json_object *items;
+	json_object *first;
+
+	assert(roots);
+	json_object_array_add(roots, json_object_new_string("outer"));
+
+	assert(cbd_compile(&cbd, rules) == 0);
+	assert(cbd_run(&cbd, in, NULL, roots) == 0);
+
+	items = field(in, "items");
+	assert(json_object_array_length(items) == 2);
+	first = json_object_array_get_idx(items, 0);
+	assert(json_object_get_int(field(first, "v")) == 1);
+	assert(!strcmp(json_object_get_string(field(first, "ctx")), "outer"));
+	assert(json_object_get_int(field(json_object_array_get_idx(items, 1), "v")) == 2);
+
+	json_object_put(roots);
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 /* A failed compile keeps the sentinel; cbd_run must never dispatch on it. */
 static void test_broken_program(void)
 {
@@ -263,6 +294,7 @@ int main(void)
 	test_all_tokens_execute();
 	test_destroy_resets_and_recompile();
 	test_fail_token();
+	test_cbd_script_aliases();
 	test_broken_program();
 	return 0;
 }

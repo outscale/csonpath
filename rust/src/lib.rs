@@ -1035,6 +1035,23 @@ mod tests {
     }
 
     #[test]
+    fn test_cbd_foreach_ref_aliases() {
+        let rules = json!([
+            ["foreach-ref", "$.items[*]",
+                [["cp", "$item.name", "$.out[$index].name"]]]
+        ]);
+        let mut cbd = BetterDeal::new(&rules).unwrap();
+        let mut data = json!({
+            "items": [{"name": "Alice"}, {"name": "Bob"}],
+            "out": []
+        });
+
+        cbd.run(&mut data).unwrap();
+
+        assert_eq!(data["out"], json!([{"name": "Alice"}, {"name": "Bob"}]));
+    }
+
+    #[test]
     fn test_cbd_foreach_ref_nested() {
         let rules = json!([
             ["foreach-ref", "$.groups[*]",

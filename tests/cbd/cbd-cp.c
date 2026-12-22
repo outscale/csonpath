@@ -209,6 +209,31 @@ static void test_foreach_ref(void)
 	json_object_put(in);
 }
 
+static void test_foreach_ref_aliases(void)
+{
+	CBD_AUTO_DEINIT struct cbd cbd = {0};
+	json_object *rules = parse(
+		"[[\"foreach-ref\", \"$.items[*]\","
+		"   [[\"cp\", \"$item.name\", \"$.out[$index].name\"]]]]");
+	json_object *in = parse(
+		"{\"items\":[{\"name\":\"Alice\"},{\"name\":\"Bob\"}],"
+		" \"out\":[]}");
+	json_object *out;
+
+	assert(cbd_compile(&cbd, rules) == 0);
+	assert(cbd_run(&cbd, in, NULL, NULL) == 0);
+
+	out = field(in, "out");
+	assert(json_object_array_length(out) == 2);
+	assert(!strcmp(json_object_get_string(
+		field(json_object_array_get_idx(out, 0), "name")), "Alice"));
+	assert(!strcmp(json_object_get_string(
+		field(json_object_array_get_idx(out, 1), "name")), "Bob"));
+
+	json_object_put(rules);
+	json_object_put(in);
+}
+
 static void test_foreach_ref_nested(void)
 {
 	CBD_AUTO_DEINIT struct cbd cbd = {0};
@@ -357,6 +382,7 @@ int main(void)
 	test_force_cp();
 	test_compile_twice_rebinds();
 	test_foreach_ref();
+	test_foreach_ref_aliases();
 	test_foreach_ref_nested();
 	test_extra_roots_cleared();
 	test_non_string_path();

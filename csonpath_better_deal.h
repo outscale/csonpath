@@ -17,12 +17,13 @@
  *   ["mk-object", path]     create an empty object
  *   ["rm", path]            remove matches (in-place output only)
  *   ["foreach-ref", path, body, count_path?]
- *                           run body for each match: $1 = index (offset by
- *                           count_path array length), $2 = element
+ *                           run body for each match: $1/$index = index (offset
+ *                           by count_path array length), $2/$item = element
  *   ["cbd_script", path, rules]
  *                           walk path in write mode and run a sub-program per
- *                           match: $1 = current value (null if missing),
- *                           $2 = key/index, $3... = extra roots; write via $[$2]
+ *                           match: $1/$value = current value (null if missing),
+ *                           $2/$key = key/index, $3... = extra roots; write via
+ *                           $[$2] or $[$key]
  *   ["if-type", path, type, then, else?]
  *                           type: array|object|string|integer|boolean|null
  *   ["if-empty", path, then, else?]
@@ -171,6 +172,8 @@ struct cbd {
 };
 
 static void cbd_destroy(struct cbd cbd[static 1]);
+static int cbd_compile_ex(struct cbd cbd[static 1], CSONPATH_JSON in,
+			  CSONPATH_JSON aliases);
 static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in);
 static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1],
 		   CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots);
@@ -183,15 +186,21 @@ static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1],
  * returned with err/errmsg set, so the caller can report it through
  * cbd_error() or cbd_propagate_error().
  */
-static inline struct cbd *cbd_new(CSONPATH_JSON rules)
+static inline struct cbd *cbd_new_with_aliases(CSONPATH_JSON rules,
+					       CSONPATH_JSON aliases)
 {
 	struct cbd *cbd = malloc(sizeof *cbd);
 
 	if (!cbd)
 		return NULL;
 	*cbd = (struct cbd){0};
-	cbd_compile(cbd, rules);
+	cbd_compile_ex(cbd, rules, aliases);
 	return cbd;
+}
+
+static inline struct cbd *cbd_new(CSONPATH_JSON rules)
+{
+	return cbd_new_with_aliases(rules, CSONPATH_NULL);
 }
 
 /* Heap counterpart: cbd_destroy() + free().  Used where a struct cbd
@@ -342,7 +351,7 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
  * compile_error can be copied into the csonpath_better_deal.  On failure `dst` is
  * left NULL and the caller decides how to unwind.
  */
-#define CBD_COMPILE_PATH(cbd, dst, path)					\
+#define CBD_COMPILE_PATH(cbd, dst, path, aliases)			\
 	do {								\
 		CSONPATH_CLEANUP_STR const char *cbd_path_ = (path);	\
 									\
@@ -352,7 +361,7 @@ static void cbd_fail_rule(struct cbd cbd[static 1], intptr_t idx, const char *wh
 			break;						\
 		}							\
 		(dst) = CSONPATH_FUNC(csonpath_new_ex)(			\
-			cbd_path_, CSONPATH_NO_DETROY, CSONPATH_NULL);	\
+			cbd_path_, CSONPATH_NO_DETROY, aliases);	\
 		if (!(dst)) {						\
 			cbd_fail(cbd, CBD_ENOMEM, NULL);			\
 			break;						\
@@ -401,7 +410,61 @@ static _Bool cbd_type_matches(int type, CSONPATH_JSON value)
 	return 0;
 }
 
-static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
+struct cbd_alias_def {
+	const char *name;
+	int idx;
+};
+
+static CSONPATH_JSON cbd_make_aliases(const struct cbd_alias_def defs[static 1],
+				      size_t n)
+{
+	CSONPATH_JSON aliases = CSONPATH_NEW_ARRAY();
+
+	if (!aliases)
+		return NULL;
+	for (size_t i = 0; i < n; ++i) {
+		CSONPATH_JSON pair = CSONPATH_NEW_ARRAY();
+		CSONPATH_JSON el;
+
+		if (!pair)
+			goto fail;
+		el = CSONPATH_NEW_STR(defs[i].name);
+		if (!el) {
+			CSONPATH_REMOVE(pair);
+			goto fail;
+		}
+		CSONPATH_ARRAY_APPEND(pair, el);
+		CSONPATH_REMOVE(el);
+		el = CSONPATH_NEW_INT(defs[i].idx);
+		if (!el) {
+			CSONPATH_REMOVE(pair);
+			goto fail;
+		}
+		CSONPATH_ARRAY_APPEND(pair, el);
+		CSONPATH_REMOVE(el);
+		CSONPATH_ARRAY_APPEND(aliases, pair);
+		CSONPATH_REMOVE(pair);
+		if (CSONPATH_EXCEPTION_OCCURRED())
+			goto fail;
+	}
+	return aliases;
+fail:
+	CSONPATH_REMOVE(aliases);
+	return NULL;
+}
+
+static const struct cbd_alias_def cbd_foreach_alias_defs[] = {
+	{"index", 1},
+	{"item", 2},
+};
+
+static const struct cbd_alias_def cbd_script_alias_defs[] = {
+	{"value", 1},
+	{"key", 2},
+};
+
+static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in,
+			     CSONPATH_JSON aliases)
 {
 	CSONPATH_JSON line;
 	/* frees the cp dst if the instruction never reaches ilst */
@@ -431,7 +494,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			int force = !strcmp(s, "force-cp");
 
 			CBD_COMPILE_PATH(cbd, dst,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 2)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 2)),
+					aliases);
 			to_destroy = dst;
 			if (!dst)
 				goto broken;
@@ -451,7 +515,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				icp.f |= CBD_FLAG_MULT_SRCS;
 				for (int i = 0; i < l; ++i) {
 					CBD_COMPILE_PATH(cbd, srcs[i],
-							CBD_GET_STR_STRICT(CSONPATH_AT(src, i)));
+							CBD_GET_STR_STRICT(CSONPATH_AT(src, i)),
+							aliases);
 					if (!srcs[i]) {
 						for (--i; i >= 0; --i)
 							CSONPATH_FUNC(csonpath_destroy)(srcs[i]);
@@ -463,7 +528,7 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				icp.cp.srcs = srcs;
 			} else {
 				CBD_COMPILE_PATH(cbd, icp.cp.src,
-						CBD_GET_STR_STRICT(src));
+						CBD_GET_STR_STRICT(src), aliases);
 				if (!icp.cp.src)
 					goto broken;
 			}
@@ -496,14 +561,23 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			size_t self = cbd->ilst_l;	/* AVANT l'add */
 			struct cbd_inst ifr = {.t = CBD_FOREACH_REF};
 			CSONPATH_JSON ptc = CSONPATH_AT(line, 3);
+			CSONPATH_AUTO CSONPATH_JSON body_aliases =
+				cbd_make_aliases(cbd_foreach_alias_defs,
+						 sizeof cbd_foreach_alias_defs /
+						 sizeof cbd_foreach_alias_defs[0]);
 
+			if (!body_aliases) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
 			CBD_COMPILE_PATH(cbd, ifr.foreach.src,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			if (!ifr.foreach.src)
 				goto broken;
 			if (ptc != CSONPATH_NULL) {
 				CBD_COMPILE_PATH(cbd, ifr.foreach.path_to_count,
-						CBD_GET_STR_STRICT(ptc));
+						CBD_GET_STR_STRICT(ptc), aliases);
 				if (!ifr.foreach.path_to_count) {
 					CSONPATH_FUNC(csonpath_destroy)(ifr.foreach.src);
 					goto broken;
@@ -516,7 +590,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;
 			}
-			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0)
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2),
+					      body_aliases) < 0)
 				goto broken;	/* the instruction is in ilst */
 			/* re-fetch: the body may have reallocated ilst */
 			cbd->ilst[self].foreach.next_inst = (int)cbd->ilst_l;
@@ -527,7 +602,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			};
 
 			CBD_COMPILE_PATH(cbd, imk.path,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = imk.path;
 			if (!imk.path)
 				goto broken;
@@ -544,7 +620,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			}
 			CBD_COMPILE_PATH(cbd, iset.set.dst,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = iset.set.dst;
 			if (!iset.set.dst)
 				goto broken;
@@ -561,7 +638,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			struct cbd_inst irm = {.t = CBD_RM};
 
 			CBD_COMPILE_PATH(cbd, irm.path,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = irm.path;
 			if (!irm.path)
 				goto broken;
@@ -573,13 +651,23 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 		} else if (!strcmp(s, "cbd_script")) {
 			struct cbd_inst icb = {.t = CBD_SCRIPT};
 			CBD_AUTO_FREE struct cbd *sub = NULL;
+			CSONPATH_AUTO CSONPATH_JSON script_aliases =
+				cbd_make_aliases(cbd_script_alias_defs,
+						 sizeof cbd_script_alias_defs /
+						 sizeof cbd_script_alias_defs[0]);
 
+			if (!script_aliases) {
+				cbd_fail(cbd, CBD_ENOMEM, NULL);
+				goto broken;
+			}
 			CBD_COMPILE_PATH(cbd, icb.csonpath_cbd.path,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = icb.csonpath_cbd.path;
 			if (!icb.csonpath_cbd.path)
 				goto broken;
-			sub = cbd_new(CSONPATH_AT(line, 2));
+			sub = cbd_new_with_aliases(CSONPATH_AT(line, 2),
+						   script_aliases);
 			if (!sub) {
 				cbd_fail(cbd, CBD_ENOMEM, NULL);
 				goto broken;	/* to_destroy owns path */
@@ -602,7 +690,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			size_t self = cbd->ilst_l;
 
 			CBD_COMPILE_PATH(cbd, iif.if_type.path,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = iif.if_type.path;
 			if (!iif.if_type.path) goto broken;
 			iif.if_type.type = cbd_parse_type(CSONPATH_AT(line, 2));
@@ -615,9 +704,11 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			}
 			to_destroy = NULL;
-			if (cbd_compile_block(cbd, CSONPATH_AT(line, 3)) < 0) goto broken;
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 3),
+					      aliases) < 0) goto broken;
 			iif.if_type.next_inst = (int)cbd->ilst_l;
-			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
+			if (els != CSONPATH_NULL &&
+			    cbd_compile_block(cbd, els, aliases) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)cbd->ilst_l;
 			iif.tp = cbd->labels[iif.t];
@@ -628,7 +719,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			size_t self = cbd->ilst_l;
 
 			CBD_COMPILE_PATH(cbd, iif.if_type.path,
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)));
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)),
+					aliases);
 			to_destroy = iif.if_type.path;
 			if (!iif.if_type.path) goto broken;
 			if (cbd_add_inst(cbd, iif) < 0) {
@@ -636,9 +728,11 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 				goto broken;
 			}
 			to_destroy = NULL;
-			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2)) < 0) goto broken;
+			if (cbd_compile_block(cbd, CSONPATH_AT(line, 2),
+					      aliases) < 0) goto broken;
 			iif.if_type.next_inst = (int)cbd->ilst_l;
-			if (els != CSONPATH_NULL && cbd_compile_block(cbd, els) < 0)
+			if (els != CSONPATH_NULL &&
+			    cbd_compile_block(cbd, els, aliases) < 0)
 				goto broken;
 			iif.if_type.end_inst = (int)cbd->ilst_l;
 			iif.tp = cbd->labels[iif.t];
@@ -665,7 +759,8 @@ static int cbd_compile_block(struct cbd cbd[static 1], CSONPATH_JSON in)
 			CBD_AUTO_FREE struct cbd *sub = NULL;	\
 									\
 			CBD_COMPILE_PATH(cbd, icb.csonpath_cbd.path,	\
-					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1))); \
+					CBD_GET_STR_STRICT(CSONPATH_AT(line, 1)), \
+					aliases);			\
 			to_destroy = icb.csonpath_cbd.path;		\
 			if (!icb.csonpath_cbd.path)			\
 				goto broken;				\
@@ -719,7 +814,8 @@ broken:
 	return -1;
 }
 
-static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
+static int cbd_compile_ex(struct cbd cbd[static 1], CSONPATH_JSON in,
+			  CSONPATH_JSON aliases)
 {
 	struct cbd_inst bind = {.t = CBD_END};
 
@@ -730,7 +826,7 @@ static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 	 * instruction then gets its ->tp in cbd_add_inst. */
 	if (cbd_run_(cbd, &bind, NULL, NULL, NULL) < 0)
 		return -1;
-	if (cbd_compile_block(cbd, in) < 0) {
+	if (cbd_compile_block(cbd, in, aliases) < 0) {
 		/*
 		 * A half-built program is not safe to walk: the first
 		 * instruction becomes the CBD_BROKEN sentinel (its resources
@@ -751,6 +847,11 @@ static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
 		return -1;
 	}
 	return 0;
+}
+
+static int cbd_compile(struct cbd cbd[static 1], CSONPATH_JSON in)
+{
+	return cbd_compile_ex(cbd, in, CSONPATH_NULL);
 }
 
 static int cbd_run_(struct cbd cbd[static 1], struct cbd_inst ist[static 1], CSONPATH_JSON in, CSONPATH_JSON out, CSONPATH_JSON extra_roots)

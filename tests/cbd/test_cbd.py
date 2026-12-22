@@ -424,6 +424,47 @@ def test_foreach_ref_path_to_count() -> None:
     assert data["out"] == [{"name": "existing"}, {"name": "a"}, {"name": "b"}]
 
 
+def test_foreach_ref_aliases() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "foreach-ref",
+                "$.items[*]",
+                [["cp", "$item.name", "$.out[$index].name"]],
+            ],
+        ]
+    )
+    data = {
+        "items": [{"name": "Alice"}, {"name": "Bob"}],
+        "out": [],
+    }
+
+    cbd.run(data)
+
+    assert data["out"] == [{"name": "Alice"}, {"name": "Bob"}]
+
+
+def test_foreach_ref_aliases_with_count_path() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "foreach-ref",
+                "$.items[*]",
+                [["cp", "$item.name", "$.out[$index].name"]],
+                "$.out",
+            ],
+        ]
+    )
+    data = {
+        "items": [{"name": "a"}, {"name": "b"}],
+        "out": [{"name": "existing"}],
+    }
+
+    cbd.run(data)
+
+    assert data["out"] == [{"name": "existing"}, {"name": "a"}, {"name": "b"}]
+
+
 def test_callback_exception_propagates() -> None:
     cbd = BetterDeal([["bogus", "$.a"]])
 
@@ -630,6 +671,40 @@ def test_cbd_script_object_key() -> None:
 
 def test_cbd_script_extra_roots() -> None:
     cbd = BetterDeal([["cbd_script", "$.items[*]", [["cp", "$3", "$[$2].ctx"]]]])
+    data = {"items": [{"x": 5}]}
+
+    cbd.run(data, extra_objs=["outer"])
+
+    assert data == {"items": [{"x": 5, "ctx": "outer"}]}
+
+
+def test_cbd_script_aliases() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "cbd_script",
+                "$.items[*]",
+                [["mk-object", "$[$key]"], ["cp", "$value", "$[$key].v"]],
+            ]
+        ]
+    )
+    data = {"items": [1, 2, 3]}
+
+    cbd.run(data)
+
+    assert data == {"items": [{"v": 1}, {"v": 2}, {"v": 3}]}
+
+
+def test_cbd_script_aliases_with_extra_root() -> None:
+    cbd = BetterDeal(
+        [
+            [
+                "cbd_script",
+                "$.items[*]",
+                [["cp", "$3", "$[$key].ctx"]],
+            ]
+        ]
+    )
     data = {"items": [{"x": 5}]}
 
     cbd.run(data, extra_objs=["outer"])

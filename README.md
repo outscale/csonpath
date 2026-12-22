@@ -330,6 +330,24 @@ Rules are arrays `[name, args...]` such as `cp`, `force-cp`, `set`, `mk-array`, 
 
 A small Python example is available in [`examples/cbd-py`](examples/cbd-py/): it loads rules from `rules.json` and implements two custom rules (`uppercase`, `sum`) via `set_callback()`.
 
+### Rule-local root aliases
+
+BetterDeal automatically binds readable aliases for the runtime roots inside `foreach-ref` bodies and `cbd_script` sub-programs. They are resolved at compile time; the numeric `$1`, `$2`, ... forms remain available.
+
+```json
+["foreach-ref", "$.items[*]",
+ [["cp", "$item.name", "$.out[$index].name"]]]
+```
+
+In a `foreach-ref` body, `$index` is `$1` (the index, offset by `count_path` array length when present) and `$item` is `$2` (the element).
+
+```json
+["cbd_script", "$.items[*]",
+ [["mk-object", "$[$key]"], ["cp", "$value", "$[$key].v"]]]
+```
+
+In a `cbd_script` sub-program, `$value` is `$1` (the current value), `$key` is `$2` (the key/index), and `$3...` remain the enclosing extra roots.
+
 ### Compile-time shortcuts
 
 These shortcuts are expanded at compile time into `cbd_script` sub-programs generated from `cbd-extra.json` into `cbd-extra.h` by `gen_all.sh`:
